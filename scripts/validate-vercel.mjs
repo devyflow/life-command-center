@@ -46,7 +46,8 @@ const privateIpv6=response();await captureSource(postWithCookie(ownerCookie,{url
 const invite=response();await accounts(postWithCookie(ownerCookie,{action:"create_invite",displayName:"Test Friend"}),invite);assert.equal(invite.statusCode,200);const inviteToken=json(invite).token;assert.ok(inviteToken);
 const activated=response();await unlock(post({inviteToken,displayName:"Test Friend",password:"river-calm-focus-2048",ownerAccess:true,stayLoggedIn:true}),activated);assert.equal(activated.statusCode,200);const activationBody=json(activated),testerAccessId=activationBody.account.accessId,testerCookie=activated.headers["set-cookie"].split(";")[0];assert.notEqual(testerAccessId,"owner");assert.equal(activationBody.recoveryCodes.length,8);
 const emptyTester=response();await stateHandler(request("GET",{cookie:testerCookie}),emptyTester);assert.equal(json(emptyTester).state,null);
-const saveTester=response();await stateHandler(request("PUT",{...secureHeaders,cookie:testerCookie,"x-workspace-id":activationBody.account.workspaceId},{state:{tasks:[{id:2,title:"Tester task"}],paper:{}},baseRevision:0,syncVersion:2}),saveTester);assert.equal(saveTester.statusCode,200);
+const testerSession=response();await session(request("GET",{cookie:testerCookie}),testerSession);assert.equal(testerSession.statusCode,200);
+const saveTester=response();await stateHandler(request("PUT",{...secureHeaders,cookie:testerCookie,"x-workspace-id":json(testerSession).workspace.id},{state:{tasks:[{id:2,title:"Tester task"}],paper:{}},baseRevision:0,syncVersion:2}),saveTester);assert.equal(saveTester.statusCode,200);
 const ownerStill=response();await stateHandler(request("GET",{cookie:ownerCookie}),ownerStill);assert.equal(json(ownerStill).state.tasks[0].title,"Owner task");
 
 const accountList=response();await accounts(request("GET",{cookie:ownerCookie}),accountList);const tester=json(accountList).testers[0];assert.equal(tester.accessId,testerAccessId);
