@@ -49,7 +49,18 @@
       const response=await fetch('/api/unlock',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),result=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(result.error||'These access details are not correct.');
       if(inviteToken){form.hidden=true;success.classList.add('show');document.getElementById('createdAccessId').textContent=result.account.accessId;if(result.recoveryCodes?.length){document.getElementById('createdCodes').hidden=false;document.getElementById('createdCodeText').textContent=result.recoveryCodes.join('\n');}history.replaceState({},'',location.pathname);}
-      else location.replace('/');
+      else {
+        const query = new URLSearchParams(location.search);
+        const action = query.get('notificationAction');
+        const taskId = query.get('taskId');
+        if (['complete','snooze'].includes(action) && /^\d+$/.test(taskId)) {
+          const destination = new URL('/',location.origin);
+          destination.searchParams.set('notificationAction',action);
+          destination.searchParams.set('taskId',taskId);
+          if (query.has('workspace')) destination.searchParams.set('workspace',query.get('workspace'));
+          location.replace(destination.href);
+        } else location.replace('/');
+      }
     }catch(error){status.textContent=error.message;password.select();submit.disabled=false;submit.textContent=inviteToken?'Create tester space →':'Open command center →';}});
     document.getElementById('enterWorkspace').addEventListener('click',()=>location.replace('/'));
   </script>

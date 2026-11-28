@@ -1,3 +1,7 @@
+import { mergeWorkspace, sameValue } from './workspace-sync.js';
+import { reminderEntries } from './reminder-times.js';
+const deviceTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const DAY = 86400000;
@@ -18,7 +22,7 @@ const iso = (date = new Date()) => {
 };
 const addDays = (n, date = new Date()) => new Date(new Date(date).getTime() + n * DAY);
 const uid = () => Date.now() + Math.floor(Math.random() * 9999);
-const esc = (value = '') => { const d = document.createElement('div'); d.textContent = value; return d.innerHTML; };
+const esc = (value = '') => { const d = document.createElement('div'); d.textContent = value; return d.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;'); };
 const safeUrl = value => { try { const url=new URL(String(value||''));return ['http:','https:'].includes(url.protocol)?url.href:''; } catch { return ''; } };
 const mins = time => { const [h, m] = String(time || '00:00').split(':').map(Number); return h * 60 + m; };
 const clock = total => { const h = Math.floor(total / 60), m = total % 60; return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`; };
@@ -76,7 +80,7 @@ function canvasAutoScroll(wrap,event){if(!wrap)return;const rect=wrap.getBoundin
 function closeNavigationMenu(){const menu=$('#navigationMenu'),trigger=$('#navigationTrigger');if(!menu||!trigger)return;menu.classList.remove('open');menu.setAttribute('aria-hidden','true');trigger.setAttribute('aria-expanded','false');}
 function toggleNavigationMenu(force){const menu=$('#navigationMenu'),trigger=$('#navigationTrigger');if(!menu||!trigger)return;const open=typeof force==='boolean'?force:!menu.classList.contains('open');menu.classList.toggle('open',open);menu.setAttribute('aria-hidden',String(!open));trigger.setAttribute('aria-expanded',String(open));if(open)setTimeout(()=>menu.querySelector('button[data-view]')?.focus(),20);}
 let timerHandle = null;
-let sync = { ready: false, revision: 0, dirty: false, saving: false, timer: null, user: null, workspace: null, viewingAsOwner: false, account: null };
+let sync = { ready: false, revision: 0, base: null, dirty: false, saving: false, timer: null, conflict: null, draftKey: null, recoveredDraft: null, user: null, workspace: null, viewingAsOwner: false, account: null };
 let taxonomyDraft = null;
 let installPrompt = null;
 let toastTimer = null;
@@ -99,6 +103,7 @@ function normalizeStateShape() {
   state.preferences.notified ||= {};state.preferences.snoozed ||= {};state.preferences.reminderLead=Math.max(1,Number(state.preferences.reminderLead)||10);state.preferences.reminders=Boolean(state.preferences.reminders);
   state.tasks ||= [];
   state.requests ||= [];
+  state.availability ||= [];
   state.profile ||= clone(seed.profile);
   state.profile.xp = Math.max(0, Number(state.profile.xp) || 0);
   state.profile.streak = Math.max(0, Number(state.profile.streak) || 0);
@@ -123,91 +128,350 @@ normalizeStateShape();
 function setSyncStatus(text, mode = '') {
   const el = $('#syncStatus'); if (el) { el.textContent = text; el.dataset.mode = mode; }
   const bar=$('#connectionBar');if(!bar)return;
-  if(mode==='offline'){$('#connectionTitle').textContent='Working offline';$('#connectionText').textContent='Changes remain safe in this browser and will retry.';bar.hidden=false;}
+  $('#syncConflictActions').hidden=mode!=='conflict';
+  if(mode==='conflict'){$('#connectionTitle').textContent='A change needs your review';$('#connectionText').textContent='Choose which version to use for these changes. Independent edits will be combined.';bar.hidden=false;}
+  else if(mode==='offline'){$('#connectionTitle').textContent='Cloud save pending';$('#connectionText').textContent='The app will retry. You can export a backup from Settings.';bar.hidden=false;}
   else if(mode==='saving'&&navigator.onLine===false){bar.hidden=false;}
   else bar.hidden=true;
 }
-function saveLocal() { if(activeStoreKey)localStorage.setItem(activeStoreKey, JSON.stringify(state)); }
-function clearWorkspaceCaches(){try{Object.keys(localStorage).filter(key=>key.startsWith(`${STORE_BASE}:`)||key==='life-command-v3').forEach(key=>localStorage.removeItem(key));}catch{}}
+function saveLocal() {
+  if (!activeStoreKey) return;
+  try {
+    if (sync.dirty && sync.draftKey) {
+      localStorage.setItem(sync.draftKey, JSON.stringify({ state, base:sync.base, revision:sync.revision, at:Date.now() }));
+    } else {
+      if (sync.draftKey) localStorage.removeItem(sync.draftKey);
+      if (sync.recoveredDraft && localStorage.getItem(sync.recoveredDraft.key) === sync.recoveredDraft.raw) {
+        localStorage.removeItem(sync.recoveredDraft.key);
+      }
+      sync.recoveredDraft = null;
+      localStorage.setItem(activeStoreKey, JSON.stringify(state));
+    }
+  } catch {
+    if (sync.dirty) toast('Browser storage is full', 'Keep the app open until it syncs, or export a backup from Settings.');
+  }
+}
+function clearWorkspaceCaches(){try{Object.keys(localStorage).filter(key=>key.startsWith(`${STORE_BASE}:`)&&!key.includes(':draft:')||key==='life-command-v3').forEach(key=>localStorage.removeItem(key));}catch{}}
+function readLocal(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+function recoverDraft() {
+  const own = readLocal(sync.draftKey);
+  if (own?.state) return own;
+  try {
+    const saved = Object.keys(localStorage).filter(key=>key.startsWith(`${activeStoreKey}:draft:`))
+      .map(key=>({key,raw:localStorage.getItem(key),draft:readLocal(key)}))
+      .filter(entry=>entry.draft?.state && Number.isInteger(entry.draft.revision))
+      .sort((left,right)=>right.draft.at-left.draft.at)[0];
+    if (saved) {
+      sync.recoveredDraft = saved;
+      return saved.draft;
+    }
+  } catch {}
+  return null;
+}
+function workspaceHeaders() {
+  return { 'x-workspace-id':sync.workspace.id };
+}
 function save() {
   state.meta = { ...(state.meta || {}), updatedAt: new Date().toISOString() };
+  state.meta.timeZone ||= deviceTimeZone;
+  sync.dirty = true;
   saveLocal();
-  if (!sync.ready) return;
-  sync.dirty = true; setSyncStatus('Saving changes…', 'saving');
+  if (!sync.ready || sync.conflict) return;
+  setSyncStatus('Saving changes…', 'saving');
   clearTimeout(sync.timer); sync.timer = setTimeout(pushCloudState, 550);
 }
-async function pushCloudState(force = false) {
-  if (!sync.ready || sync.saving || !sync.dirty) return;
+
+function reconcileWorkspace(remote, preference) {
+  const cloud = remote.state ?? null;
+  // Two new devices can start from the same sample workspace before either has saved.
+  const base = sync.base ?? (cloud ? seed : null);
+  const merged = mergeWorkspace(base, state, cloud, preference);
+  if (merged.conflicts.length && !preference) {
+    sync.conflict = remote;
+    const trace = (value,path) => path.reduce((current,key)=>Array.isArray(current) ? current.find(item=>item?.id===key || item===key) : current?.[key],value);
+    const list = $('#syncConflictDetails');
+    list.replaceChildren(...merged.conflicts.slice(0,10).map(path=>{
+      const task = path[0] === 'tasks' ? trace(state,path.slice(0,2)) || trace(cloud,path.slice(0,2)) : null;
+      const describe = value => value === undefined ? 'Removed' : typeof value === 'object' ? String(value?.title || 'Changed') : String(value);
+      const row = document.createElement('li');
+      row.textContent = `${task?.title || path[0] || 'Workspace'} · ${path.at(-1)}. This device: ${describe(trace(state,path)).slice(0,120)}. Cloud: ${describe(trace(cloud,path)).slice(0,120)}.`;
+      return row;
+    }));
+    $('#syncConflictCount').textContent = merged.conflicts.length > 10 ? `Showing 10 of ${merged.conflicts.length} differences.` : '';
+    setSyncStatus('Review sync', 'conflict');
+    return false;
+  }
+  sync.conflict = null;
+  sync.revision = remote.revision;
+  sync.base = cloud;
+  sync.dirty = !sameValue(merged.state, cloud);
+  if (merged.state) state = merged.state;
+  normalizeStateShape();
+  saveLocal();
+  render();
+  updateReminderUI();
+  if (!sync.dirty) setSyncStatus('Cloud synced', 'synced');
+  return true;
+}
+
+async function pushCloudState() {
+  if (!sync.ready || sync.saving || !sync.dirty || sync.conflict) return;
   sync.saving = true;
+  let retry = false;
   try {
-    const response = await fetch('/api/state', { method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify({ state, baseRevision:sync.revision, force }) });
+    const snapshot = clone(state);
+    const response = await fetch('/api/state', {
+      method:'PUT', headers:{ ...workspaceHeaders(), 'content-type':'application/json' },
+      body:JSON.stringify({ state:snapshot, baseRevision:sync.revision, syncVersion:2 }),
+      signal:AbortSignal.timeout(15000),
+    });
     const result = await response.json();
     if (response.status === 409) {
-      const localTime = Date.parse(state.meta?.updatedAt || 0), remoteTime = Date.parse(result.state?.meta?.updatedAt || 0);
-      if (remoteTime > localTime) { state = result.state; normalizeStateShape(); sync.revision = result.revision; sync.dirty = false; saveLocal(); render(); toast('Newer cloud changes loaded','This browser is now up to date.'); }
-      else { sync.revision = result.revision; sync.saving = false; return pushCloudState(true); }
+      if (Number.isInteger(result.revision)) retry = reconcileWorkspace(result) && sync.dirty;
+      else throw new Error(result.error || 'Workspace changed');
     } else if (!response.ok) throw new Error(result.error || 'Cloud save failed');
-    else { sync.revision = result.revision; sync.dirty = false; setSyncStatus('Cloud synced', 'synced'); }
-  } catch { setSyncStatus('Offline · saved in browser', 'offline'); }
+    else {
+      sync.revision = result.revision;
+      sync.base = snapshot;
+      sync.dirty = !sameValue(state, snapshot);
+      saveLocal();
+      retry = sync.dirty;
+      setSyncStatus(retry ? 'Saving changes…' : 'Cloud synced', retry ? 'saving' : 'synced');
+    }
+  } catch { setSyncStatus('Cloud save pending', 'offline'); }
   finally { sync.saving = false; }
+  if (retry) {
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(pushCloudState, 350);
+  }
 }
+
 async function pullCloudState() {
-  if (!sync.ready || sync.dirty || document.hidden) return;
+  if (!sync.ready || sync.conflict || document.hidden) return;
+  if (sync.dirty) return pushCloudState();
   try {
-    const response = await fetch('/api/state', { cache:'no-store' }); if (!response.ok) return;
+    const response = await fetch('/api/state', { cache:'no-store', headers:workspaceHeaders() }); if (!response.ok) return;
     const result = await response.json();
-    if (result.state && result.revision > sync.revision) { state = result.state; normalizeStateShape(); sync.revision = result.revision; saveLocal(); render(); setSyncStatus('Updated from cloud','synced'); }
+    if (result.state && result.revision > sync.revision && !sync.saving && !sync.dirty) {
+      state = result.state; normalizeStateShape();
+      sync.revision = result.revision; sync.base = clone(state);
+      saveLocal(); render(); updateReminderUI(); scanReminders();
+      setSyncStatus('Updated from cloud','synced');
+    }
   } catch {}
 }
 async function initializeCloud() {
   try {
-    const sessionResponse=await fetch('/api/session',{cache:'no-store'});if(sessionResponse.status===401){location.replace('/');return;}if(!sessionResponse.ok)throw new Error('Authentication unavailable');
-    const session=await sessionResponse.json();sync.user=session.user;sync.workspace=session.workspace;sync.viewingAsOwner=Boolean(session.viewingAsOwner);activeStoreKey=`${STORE_BASE}:${session.workspace.id}`;
-    const stateResponse=await fetch('/api/state',{cache:'no-store'});if(!stateResponse.ok)throw new Error('Workspace unavailable');const remote=await stateResponse.json();sync.revision=remote.revision||0;
+    const sessionResponse=await fetch('/api/session',{cache:'no-store',signal:AbortSignal.timeout(12000)});if(sessionResponse.status===401){location.replace('/');return;}if(!sessionResponse.ok)throw new Error('Authentication unavailable');
+    const session=await sessionResponse.json();sync.user=session.user;sync.workspace=session.workspace || {id:'owner',name:session.user.name};sync.viewingAsOwner=Boolean(session.viewingAsOwner);activeStoreKey=`${STORE_BASE}:${sync.workspace.id}`;
+    const stateResponse=await fetch('/api/state',{cache:'no-store',headers:workspaceHeaders(),signal:AbortSignal.timeout(15000)});if(!stateResponse.ok)throw new Error('Workspace unavailable');const remote=await stateResponse.json();
     $('#accountName').textContent = session.workspace?.name || session.user.name || 'Your command center';
     $('#accountAvatar').textContent = (session.user.name || session.user.email || 'A').trim().charAt(0).toUpperCase();
-    const banner=$('#workspaceBanner');banner.hidden=!sync.viewingAsOwner;if(sync.viewingAsOwner)$('#workspaceBannerName').textContent=session.workspace.name;
-    if(remote.state)state=remote.state;else{try{state=JSON.parse(localStorage.getItem(activeStoreKey)||'null')||clone(seed);}catch{state=clone(seed);}}
-    normalizeStateShape();saveLocal();render();updateReminderUI();scanReminders();handleNotificationAction();
-    sync.ready = true; setSyncStatus('Cloud synced','synced');
-    if (!remote.state) { sync.dirty = true; await pushCloudState(); }
+    const banner=$('#workspaceBanner');banner.hidden=!sync.viewingAsOwner;if(sync.viewingAsOwner)$('#workspaceBannerName').textContent=sync.workspace.name;
+    const firstState = readLocal(activeStoreKey) || clone(seed);
+    state = remote.state || (sync.dirty ? state : firstState);
+    normalizeStateShape();
+    const cloud = remote.state ? clone(state) : null;
+    let draftId = crypto.randomUUID();
+    try {
+      draftId = sessionStorage.getItem('workspace-draft-id') || draftId;
+      sessionStorage.setItem('workspace-draft-id', draftId);
+    } catch {}
+    sync.draftKey = `${activeStoreKey}:draft:${draftId}`;
+    const draft = recoverDraft();
+    if (draft?.state) {
+      state = draft.state; normalizeStateShape();
+      sync.base = draft.base; sync.revision = draft.revision; sync.dirty = true;
+      if (remote.revision !== draft.revision) reconcileWorkspace({state:cloud, revision:remote.revision});
+    } else if (cloud && Date.parse(firstState.meta?.updatedAt) > Date.parse(cloud.meta?.updatedAt || remote.updatedAt)) {
+      // A previous app version may have saved edits only in this browser.
+      state = firstState; normalizeStateShape();
+      sync.base = {};
+      sync.revision = remote.revision;
+      sync.dirty = true;
+      reconcileWorkspace({state:cloud,revision:remote.revision});
+    } else {
+      sync.revision = remote.revision || 0; sync.base = cloud; sync.dirty = !cloud;
+    }
+    sync.ready = true;
+    $('#app').inert = false;
+    document.body.classList.remove('workspace-loading');
+    saveLocal(); render(); updateReminderUI();
+    if (!sync.conflict) setSyncStatus(sync.dirty?'Saving changes…':'Cloud synced',sync.dirty?'saving':'synced');
+    if (sync.dirty && !sync.conflict) void pushCloudState();
+    handleNotificationAction(); scanReminders(); refreshDeviceAlerts(); refreshBookingLink();
     setInterval(pullCloudState, 15000);
-  } catch { setSyncStatus('Browser storage · reconnecting','offline'); setTimeout(initializeCloud, 12000); }
+  } catch { setSyncStatus('Reconnecting','offline'); setTimeout(initializeCloud, 12000); }
 }
+let pushStatus = { enabled:false, available:false };
+let activeReminder = null, reminderQueue = [], dismissedReminders = null;
 function updateReminderUI() {
-  const enabled=Boolean(state.preferences?.reminders),native=enabled&&'Notification' in window&&Notification.permission==='granted';
-  $('#reminderState').textContent = native ? 'On' : enabled ? 'Popups' : 'Off'; $('#reminderBtn').classList.toggle('active', enabled);
-  const status=$('#reminderCapability');if(status)status.textContent=native?'Website popups and device notifications are active.':enabled?'In-app popups are active. Allow browser notifications to also receive device alerts.':'Reminders are off on this device.';
+  const enabled = Boolean(state.preferences?.reminders);
+  const deviceOn = pushStatus.enabled && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  $('#reminderState').textContent = enabled ? (deviceOn ? 'On' : 'Popups') : 'Off';
+  $('#reminderBtn').classList.toggle('active',enabled);
+  $('#reminderCapability').textContent = deviceOn
+    ? 'Device alerts are enabled. Your device’s notification settings control how they appear.'
+    : 'In-app reminders work while DVLife is open. Enable device alerts for reminders when it’s closed.';
+  const button = $('#enableDeviceAlerts');
+  button.textContent = deviceOn ? 'Turn off device alerts' : 'Enable device alerts';
+  button.disabled = !sync.ready || sync.viewingAsOwner;
 }
-async function toggleReminders() {
-  if (state.preferences.reminders) { state.preferences.reminders=false; save(); updateReminderUI();try{const registration=await navigator.serviceWorker?.ready;await registration?.periodicSync?.unregister('life-command-reminders');}catch{}toast('Browser reminders paused'); return; }
-  state.preferences.reminders=true;
-  let permission='unsupported';
-  try{if('Notification' in window)permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();}catch{}
-  save();updateReminderUI();
-  if(permission==='granted'){await registerBackgroundReminders();await sendTestReminder();}
-  else toast('In-app reminders enabled',permission==='denied'?'Device notifications are blocked, so reminders will appear inside Life Command Center.':'This browser supports in-app reminder popups only.');
+
+function toggleReminders() {
+  state.preferences.reminders = !state.preferences.reminders;
+  save(); updateReminderUI(); scanReminders();
+  toast(state.preferences.reminders?'Task reminders enabled':'Task reminders paused');
 }
-async function registerBackgroundReminders(){try{const registration=await navigator.serviceWorker?.ready;if(registration?.periodicSync){await registration.periodicSync.register('life-command-reminders',{minInterval:15*60*1000});return true;}}catch{}return false;}
-async function deliverNotification(title,options){
-  try{if(!('Notification' in window)||Notification.permission!=='granted')return false;if('serviceWorker' in navigator){const registration=await navigator.serviceWorker.ready;await registration.showNotification(title,options);return true;}new Notification(title,options);return true;}catch{return false;}
+
+async function pushRequest(action, data = {}) {
+  const response = await fetch('/api/reminders', {
+    method:'POST', headers:{...workspaceHeaders(),'content-type':'application/json'},
+    body:JSON.stringify({action,...data}), signal:AbortSignal.timeout(15000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Device alerts are temporarily unavailable.');
+  return result;
 }
-async function sendTestReminder(){const delivered=await deliverNotification('Life Command reminders are working',{body:'Scheduled tasks can now alert you here and inside the installed web app.',tag:'life-command-test',data:{url:'/'},icon:'/icon-192.png',badge:'/icon-192.png'});toast(delivered?'Test notification sent':'In-app reminders are ready',delivered?'If you cannot see it, check this site’s notification settings.':'Device notification delivery is unavailable, so the app will use visible popups while it is open.');}
-async function testReminderExperience(){state.preferences.reminders=true;let permission='unsupported';try{if('Notification' in window)permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();}catch{}save();updateReminderUI();const task=state.tasks.find(item=>item.progress<100);if(task)showTaskReminderPopup(task,5);if(permission==='granted'){await registerBackgroundReminders();await sendTestReminder();}else toast(task?'Test popup shown':'In-app reminders enabled',task?'This is how a scheduled task will appear while Life Command Center is open.':'Add an open task to test the reminder card.');}
-function showTaskReminderPopup(task,minutes){const popup=$('#taskReminderPopup');if(!popup||!task)return false;ui.reminderTaskId=task.id;$('#taskReminderTitle').textContent=task.title;$('#taskReminderMeta').textContent=minutes<=0?'Scheduled now':`Starts in ${Math.max(1,Math.ceil(minutes))} minutes`;$('#taskReminderNext').textContent=task.next||'Open the task and choose the first small action.';popup.classList.add('show');popup.setAttribute('aria-hidden','false');return true;}
-function hideTaskReminderPopup(){const popup=$('#taskReminderPopup');popup?.classList.remove('show');popup?.setAttribute('aria-hidden','true');ui.reminderTaskId=null;}
-function snoozeTaskReminder(id,minutes=10){const task=state.tasks.find(item=>item.id===Number(id));if(!task)return;state.preferences.snoozed[id]=new Date(Date.now()+minutes*60*1000).toISOString();Object.keys(state.preferences.notified).filter(key=>key.startsWith(`task:${id}:`)).forEach(key=>delete state.preferences.notified[key]);save();hideTaskReminderPopup();toast('Reminder snoozed',`${task.title} will return in ${minutes} minutes.`);}
-function handleNotificationAction(){const params=new URLSearchParams(location.search),action=params.get('notificationAction'),id=Number(params.get('taskId'));if(!action||!id)return;history.replaceState({},'',`${location.pathname}${location.hash||''}`);const task=state.tasks.find(item=>item.id===id);if(!task)return;if(action==='complete')requestTaskCompletion(task);if(action==='snooze')snoozeTaskReminder(task.id,10);}
-async function scanReminders() {
-  const now = new Date(), lead = Number(state.preferences.reminderLead || 10),browserOn=Boolean(state.preferences?.reminders&&'Notification' in window&&Notification.permission==='granted');
-  let changed=false;
-  if(state.preferences?.reminders)for(const task of state.tasks.filter(t=>t.progress<100&&t.date&&t.start)){
-    const snoozed=state.preferences.snoozed[task.id],snoozeAt=snoozed?new Date(snoozed):null;if(snoozeAt&&snoozeAt>now)continue;
-    const due=snoozeAt||new Date(`${task.date}T${task.start}:00`),minutes=(due-now)/60000,key=snoozeAt?`task:${task.id}:snooze:${snoozed}`:`task:${task.id}:${task.date}:${task.start}`;
-    if(minutes<=lead&&minutes>=-5&&!state.preferences.notified[key]){const popup=showTaskReminderPopup(task,minutes),delivered=browserOn?await deliverNotification(task.title,{body:`${minutes<=0?'Scheduled now':`Starts in ${Math.ceil(minutes)} minutes`} · ${task.next||'Open Life Command Center'}`,tag:key,data:{url:'/',taskId:task.id},actions:[{action:'complete',title:'Complete'},{action:'snooze',title:'Snooze 10 min'}],icon:'/icon-192.png',badge:'/icon-192.png'}):false;if(popup||delivered){state.preferences.notified[key]=new Date().toISOString();delete state.preferences.snoozed[task.id];changed=true;}}
+
+async function refreshDeviceAlerts() {
+  if (!sync.ready || sync.viewingAsOwner) return;
+  try { pushStatus = await pushRequest('status'); }
+  catch { pushStatus = { enabled:false, available:false }; }
+  updateReminderUI();
+}
+
+async function getPushRegistration() {
+  if (!navigator.serviceWorker) throw new Error('Device alerts are unavailable in this browser.');
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise((_,reject)=>setTimeout(()=>reject(new Error('The web app is still updating. Refresh and try again.')),8000)),
+  ]);
+}
+
+async function changeDeviceAlerts(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    if (pushStatus.enabled) {
+      await pushRequest('disable');
+      pushStatus.enabled = false;
+      toast('Device alerts turned off');
+      return;
+    }
+    if (!('Notification' in window) || !('PushManager' in window)) throw new Error('On iPhone or iPad, open DVLife from your Home Screen to enable alerts.');
+    const permission = Notification.permission==='granted' ? 'granted' : await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error('Allow notifications in your browser or device settings, then try again.');
+    const config = await pushRequest('status');
+    if (!config.available) throw new Error('The server has not enabled device alerts yet.');
+    const registration = await getPushRegistration();
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      const key = config.publicKey.replaceAll('-','+').replaceAll('_','/');
+      const applicationServerKey = Uint8Array.from(atob(key),character=>character.charCodeAt(0));
+      subscription = await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey});
+    }
+    await pushRequest('enable',{subscription:subscription.toJSON(),timeZone:deviceTimeZone});
+    pushStatus = {...config,enabled:true};
+    if (!state.preferences.reminders) {
+      state.preferences.reminders = true;
+      save();
+    }
+    toast('Device alerts enabled','Use Send test alert to check delivery on this device.');
+  } catch (error) { toast('Could not update device alerts',error.message); }
+  finally { updateReminderUI(); }
+}
+
+async function testReminderExperience() {
+  const task = state.tasks.find(item=>item.progress<100);
+  closeModal('settingsModal');
+  if (task && !activeReminder) {
+    activeReminder = {taskId:task.id,task,startAt:Date.now()+5*60_000,test:true};
+    renderReminder();
+  } else if (!task) toast('In-app popup test','Add an open task to preview its reminder.');
+  if (!pushStatus.enabled) return;
+  try { await pushRequest('test'); toast('Test alert queued','Check this device’s notifications in a few seconds.'); }
+  catch (error) { toast('Test alert could not be sent',error.message); }
+}
+
+function renderReminder() {
+  const popup = $('#taskReminderPopup');
+  const entry = activeReminder;
+  popup.hidden = !entry;
+  popup.classList.toggle('show',Boolean(entry));
+  popup.setAttribute('aria-hidden',String(!entry));
+  if (!entry) return;
+  const minutes = Math.ceil((entry.startAt-Date.now())/60000);
+  $('#taskReminderTitle').textContent = entry.task?.title || 'A note from your board';
+  $('#taskReminderMeta').textContent = entry.test ? 'TEST REMINDER' : !entry.task ? 'BOARD REMINDER'
+    : minutes > 0 ? `Starts in ${minutes} min` : 'Scheduled task';
+  $('#taskReminderNext').textContent = entry.note?.text || entry.task?.next || 'Open the task and choose the first small action.';
+  $('#taskReminderCount').textContent = reminderQueue.length ? `${reminderQueue.length} more waiting` : '';
+  for (const control of $$('[data-reminder-snooze],[data-reminder-start],[data-reminder-complete]',popup)) control.hidden = !entry.task;
+  $('[data-reminder-board]',popup).hidden = !entry.note;
+}
+
+function nextReminder() {
+  if (activeReminder || document.hidden) return;
+  activeReminder = reminderQueue.shift() || null;
+  renderReminder();
+}
+
+function hideTaskReminderPopup({handled = false, advance = true} = {}) {
+  if (activeReminder?.key && handled) {
+    dismissedReminders[activeReminder.key] = Date.now();
+    try { localStorage.setItem(`${activeStoreKey}:reminder-inbox`,JSON.stringify(dismissedReminders)); } catch {}
   }
-  for(const note of state.boardNotes.filter(note=>!note.archived&&note.notifyAt)){const minutes=(new Date(note.notifyAt)-now)/60000,key=`board:${note.id}:${note.notifyAt}`;if(minutes<=lead&&minutes>=-10&&!state.preferences.notified[key]){const popup=note.popup?Boolean(showGlancePopup(note)):false,delivered=browserOn?await deliverNotification('A note from your board',{body:note.text,tag:key,data:{url:'/#board'},icon:'/icon-192.png',badge:'/icon-192.png'}):false;if(popup||delivered){state.preferences.notified[key]=new Date().toISOString();changed=true;}}}
-  if(changed)save();
+  activeReminder = null;
+  if (advance) nextReminder();
+  else renderReminder();
+}
+
+function snoozeTaskReminder(id, minutes = 10) {
+  const task = state.tasks.find(item=>item.id===Number(id)&&item.progress<100);
+  if (!task) return;
+  state.preferences.snoozed[id] = { until:new Date(Date.now()+minutes*60000).toISOString(), schedule:`${task.date}:${task.start}` };
+  save();
+  if (activeReminder?.taskId === id) hideTaskReminderPopup({handled:true});
+  reminderQueue = reminderQueue.filter(entry=>entry.taskId!==id);
+  toast('Reminder snoozed',`It returns in ${minutes} minutes.`);
+}
+
+function applyNotificationAction(action, id, workspace) {
+  if (!sync.ready || (workspace && sync.workspace.id !== workspace)) return;
+  const task = state.tasks.find(item=>item.id===id && item.progress<100);
+  if (!task) return;
+  if (action==='complete') requestTaskCompletion(task);
+  if (action==='snooze') snoozeTaskReminder(task.id);
+}
+
+function handleNotificationAction() {
+  const params = new URLSearchParams(location.search);
+  const action = params.get('notificationAction');
+  if (!['complete','snooze'].includes(action)) return;
+  history.replaceState({},'',`${location.pathname}${location.hash}`);
+  applyNotificationAction(action,Number(params.get('taskId')),params.get('workspace'));
+}
+
+function scanReminders() {
+  if (!sync.ready || document.hidden) return;
+  const now = Date.now();
+  dismissedReminders ??= Object.fromEntries(Object.entries(readLocal(`${activeStoreKey}:reminder-inbox`) || {}).filter(([,at])=>now-at<7*86400_000));
+  const entries = reminderEntries(state,state.meta?.timeZone || deviceTimeZone,0);
+  // Keep already queued reminders across the scan window until they are handled.
+  const valid = new Map(entries.map(entry=>[entry.key,entry]));
+  const canShow = entry => valid.has(entry.key) && !dismissedReminders[entry.key] && valid.get(entry.key).at <= now;
+  reminderQueue = reminderQueue.filter(canShow);
+  if (activeReminder?.key && !canShow(activeReminder)) hideTaskReminderPopup({advance:false});
+  for (const entry of entries) {
+    if (entry.at > now || entry.until < now || entry.note && !entry.note.popup || dismissedReminders[entry.key]
+      || entry.key===activeReminder?.key || reminderQueue.some(item=>item.key===entry.key)) continue;
+    reminderQueue.push(entry);
+  }
+  nextReminder();
+  if (activeReminder) renderReminder();
 }
 
 function renderLifeTree() {
@@ -228,7 +492,7 @@ function openSettings(){
   taxonomyDraft=taxonomyDraftFromState();renderTaxonomyEditor();
   $('#settingsSync').textContent=$('#syncStatus').textContent||'Cloud status unavailable';
   $('#settingsUpdated').textContent=state.meta?.updatedAt?new Date(state.meta.updatedAt).toLocaleString():'No changes yet';
-  $('#reminderLead').value=String(state.preferences.reminderLead||10);updateReminderUI();updateAccentControl();updateCompletedHistoryControl();updateMotivationControl();renderAccountPanel();openModal('settingsModal');
+  $('#reminderLead').value=String(state.preferences.reminderLead||10);updateReminderUI();updateAccentControl();updateCompletedHistoryControl();updateMotivationControl();renderAccountPanel();openModal('settingsModal');refreshDeviceAlerts();
 }
 function inviteUrl(token){return `${location.origin}/?invite=${encodeURIComponent(token)}`;}
 function showInviteLink(token,label='One-time invitation · expires in 7 days'){
@@ -311,7 +575,7 @@ async function importBackupFile(file){
   try{
     const parsed=JSON.parse(await file.text()),incoming=parsed?.format==='life-command-center'?parsed.state:parsed;
     if(!incoming||!Array.isArray(incoming.tasks)||typeof incoming!=='object')throw new Error('This is not a Life Command Center backup.');
-    state=clone(incoming);normalizeStateShape();saveLocal();sync.dirty=true;await pushCloudState(true);populateAreaSelect($('#taskArea'));populateAreaSelect($('#scanArea'));render();updateReminderUI();closeModal('settingsModal');toast('Backup restored',`${state.tasks.length} tasks are available on this device and cloud.`);
+    state=clone(incoming);normalizeStateShape();save();await pushCloudState();populateAreaSelect($('#taskArea'));populateAreaSelect($('#scanArea'));render();updateReminderUI();closeModal('settingsModal');toast('Backup loaded',sync.dirty?'Check the sync status before leaving this device.':`${state.tasks.length} tasks are available on this device and in the cloud.`);
   }catch(error){toast('Backup could not be restored',error.message||'Choose a valid JSON backup.');}
 }
 const isInstalledApp=()=>window.matchMedia('(display-mode: standalone)').matches||Boolean(navigator.standalone);
@@ -639,7 +903,7 @@ function clearRequestHistory() {
 function requestCard(r) {
   const pending = r.status === 'pending';
   const actions = pending
-    ? `<button class="accept" data-request-action="accept">Approve + create plan</button><button data-request-action="shorten">Offer 30 minutes</button><button data-request-action="reject">Decline</button><button class="request-delete" data-request-action="delete">Delete</button>`
+    ? `<button class="accept" data-request-action="accept">Approve + create plan</button>${r.source==='booking'?'':'<button data-request-action="shorten">Offer 30 minutes</button>'}<button data-request-action="reject">Decline</button><button class="request-delete" data-request-action="delete">Delete</button>`
     : `<span class="resolved-note">Saved in history${r.resolvedAt?` · ${new Date(r.resolvedAt).toLocaleDateString()}`:''}</span><button class="request-delete" data-request-action="delete">Delete from history</button>`;
   return `<article class="request-card ${pending ? '' : 'resolved'}" data-request="${r.id}"><div class="request-head"><div class="request-person"><span class="person-avatar">${esc(r.initials||String(r.name||'?').slice(0,2).toUpperCase())}</span><div><h3>${esc(r.name)}</h3><p>${dateLabel(r.date)} · ${clock(mins(r.start))} · ${duration(r.duration)}</p></div></div><span class="pending-pill">${esc(r.status.toUpperCase())}</span></div><div class="request-purpose">${esc(r.purpose)}</div><p class="request-note">${esc(r.note)}</p><div class="request-facts"><div><small>EXPECTED RESULT</small><b>${esc(r.outcome)}</b></div><div><small>URGENCY</small><b>${esc(r.urgency)}</b></div><div><small>FLEXIBILITY</small><b>${esc(r.flexibility)}</b></div><div><small>TIME ASKED</small><b>${duration(r.duration)}</b></div></div><div class="impact-box ${r.safe ? 'safe' : ''}"><b>${r.safe ? '✓ Fits your plan: ' : '⚠ Scheduling impact: '}</b>${esc(r.impact)}</div><div class="request-actions">${actions}</div></article>`;
 }
@@ -651,15 +915,78 @@ function requestsView() {
   return `${pageHead('CONTROL WHO GETS YOUR TIME', `Requests wait.<br><em>You choose the tradeoff.</em>`, `<button class="secondary" data-view="share">Manage share link</button>`)}<section class="section-card"><div class="request-toolbar"><div><h2>${heading}</h2><p>History is shown only when you choose it. Accepted tasks remain in your plan even if their request record is deleted.</p></div><div class="request-filter-bar"><button class="filter-chip ${ui.requestFilter==='pending'?'active':''}" data-request-filter="pending">Pending <b>${pending.length}</b></button><button class="filter-chip ${ui.requestFilter==='history'?'active':''}" data-request-filter="history">History <b>${history.length}</b></button><button class="filter-chip ${ui.requestFilter==='all'?'active':''}" data-request-filter="all">All</button>${ui.requestFilter==='history'&&history.length?'<button class="clear-request-history" data-clear-request-history>Clear resolved history</button>':''}</div></div><div class="request-list">${visible.length?visible.map(requestCard).join(''):`<div class="empty"><b>${empty}</b>${ui.requestFilter==='pending'?'Your time remains protected.':'Approved and declined requests will appear here.'}</div>`}</div></section>`;
 }
 
+let bookingLink = { status:'loading' };
+async function callBooking(action, data = {}) {
+  const response = await fetch('/api/booking', {
+    method:'POST', headers:{ ...workspaceHeaders(), 'content-type':'application/json' },
+    body:JSON.stringify({ action, ...data }), signal:AbortSignal.timeout(15000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Booking is temporarily unavailable.');
+  return result;
+}
+async function refreshBookingLink() {
+  if (!sync.ready || sync.viewingAsOwner || ui.view !== 'share') return;
+  try {
+    const current = await callBooking('status');
+    // A response for a previous link must not erase a link just created in this tab.
+    if (bookingLink.status !== 'working') {
+      if (current.status === 'active' && current.expiresAt === bookingLink.expiresAt) current.token = bookingLink.token;
+      bookingLink = current;
+    }
+  } catch { if (bookingLink.status !== 'working') bookingLink = {status:'unavailable'}; }
+  if (ui.view === 'share') render();
+}
+async function changeBookingLink(action) {
+  if (!sync.ready || sync.viewingAsOwner || bookingLink.status === 'working') return;
+  const previous = bookingLink;
+  bookingLink = { status:'working' };
+  render();
+  try {
+    if (sync.dirty && !sync.saving) await pushCloudState();
+    if (sync.dirty || sync.saving) throw new Error('Wait for Cloud synced, then try again.');
+    bookingLink = await callBooking(action, { timeZone:deviceTimeZone });
+    toast(action==='create'?'One-time link ready':'Booking link revoked');
+  } catch (error) {
+    bookingLink = previous;
+    toast('Could not update booking link',error.message);
+  }
+  if (ui.view === 'share') render();
+}
+async function resolveBookingRequest(id, decision, button) {
+  button.disabled = true;
+  try {
+    if (sync.dirty && !sync.saving) await pushCloudState();
+    if (sync.dirty || sync.saving) throw new Error('Wait for Cloud synced, then try again.');
+    const revision = sync.revision;
+    const result = await callBooking('resolve',{id,decision});
+    if (result.revision >= sync.revision) {
+      if (sync.dirty || sync.saving) {
+        if (!sync.saving && revision === sync.revision) reconcileWorkspace(result);
+      } else {
+        state=result.state;normalizeStateShape();sync.revision=result.revision;sync.base=clone(state);
+        saveLocal();render();
+      }
+    }
+    if (decision === 'approve') toast('Request approved','The event is now on your planner.');
+    else toast('Request declined','The request moved to History.');
+    if (sync.dirty && !sync.conflict) void pushCloudState();
+    scanReminders();
+  } catch (error) { toast('Request could not be updated',error.message); }
+  finally { button.disabled = false; }
+}
+
 function shareView() {
-  const base = location.href.split('#')[0].split('?')[0];
-  const link = `${base}#invite=${state.share.token}`;
+  const link = bookingLink.token ? `${location.origin}/book#${bookingLink.token}` : '';
   const published = state.tasks.filter(t => t.publish && t.date && t.progress < 100);
-  return `${pageHead('A PRIVATE DOOR TO YOUR TIME', `Share availability.<br><em>Keep your life private.</em>`, `<button class="secondary" data-preview-share>Preview as visitor</button><button class="primary" data-open="freeModal">+ Add free window</button>`)}
-    <div class="share-grid"><section class="share-settings"><h2>Access rules</h2><p>Visitors see only the windows and public labels you choose. Private task names never leave your command center.</p><div class="setting-list">
-      ${settingRow('oneTime','One-time access','Link closes after the first submitted request')}${settingRow('expires','Automatic expiry','Access expires in 48 hours')}${settingRow('approval','Require your approval','Nothing reaches your calendar automatically')}${settingRow('questions','Require time justification','Ask purpose, outcome, urgency and flexibility')}${settingRow('privacy','Hide private event titles','Only show available or unavailable')}
-    </div><div class="share-link"><input id="shareLink" readonly value="${esc(link)}"><button data-copy-link>Copy link</button></div><div class="link-meta"><span>Created for one recipient</span><span>Expires in 47h 18m</span></div></section>
-    <aside class="public-card"><p class="eyebrow">PUBLISHED WINDOWS</p><h2>What is visible</h2><p>Selected commitments use their public title. Everything else remains private.</p><div class="public-mini-calendar">${state.availability.map(a=>`<div class="public-mini-row"><b>${dateLabel(a.date)} · ${clock(mins(a.start))}–${clock(mins(a.end))}</b><span>AVAILABLE</span></div>`).join('')}${published.map(t=>`<div class="public-mini-row"><b>${dateLabel(t.date)} · ${esc(t.publicTitle || 'Unavailable')}</b><span>BUSY</span></div>`).join('')}</div><button class="secondary" data-preview-share>Open visitor preview →</button></aside></div>
+  const status = {loading:'Checking link status…', none:'No active booking link.', active:link?'Ready to share.':'An active link was created in another session. You can create a replacement.', used:'This link has been used. Check Requests.', expired:'The previous link has expired.', unavailable:'Link status is temporarily unavailable.', working:'Saving…'}[bookingLink.status];
+  const disabled = !sync.ready || sync.viewingAsOwner || bookingLink.status === 'working' ? 'disabled' : '';
+  return `${pageHead('BOOKING', `Share availability.<br><em>Review every request.</em>`, `<button class="primary" data-open="freeModal">+ Add free window</button>`)}
+    <div class="share-grid"><section class="share-settings"><h2>One-time booking link</h2><p>Anyone with the link can request time without signing in. It accepts one request, expires after 48 hours, and requires your approval.</p>
+    <p role="status">${status}${bookingLink.status==='active'?` Expires ${esc(new Date(bookingLink.expiresAt).toLocaleString())}.`:''}</p>
+    ${link?`<div class="share-link"><input id="shareLink" aria-label="Booking link" value="${esc(link)}" readonly><button data-copy-link>Copy link</button></div>`:''}
+    <div class="booking-actions">${link?'<button class="secondary" data-open-booking>Open guest page</button>':''}<button class="secondary" data-booking-action="create" ${disabled}>${bookingLink.status==='active'?'Replace link':'Create link'}</button>${bookingLink.status==='active'?'<button class="secondary" data-booking-action="revoke">Revoke link</button>':''}<button class="secondary" data-view="requests">View requests</button></div></section>
+    <aside class="public-card"><h2>Shared calendar</h2><p>Only tasks selected for sharing appear as commitments. The booking page also checks open windows against your schedule.</p><div class="public-mini-calendar">${state.availability.map(a=>`<div class="public-mini-row"><b>${dateLabel(a.date)} · ${clock(mins(a.start))}–${clock(mins(a.end))}</b><span>AVAILABLE</span></div>`).join('')}${published.map(t=>`<div class="public-mini-row"><b>${dateLabel(t.date)} · ${esc(t.publicTitle || 'Unavailable')}</b><span>BUSY</span></div>`).join('')}</div></aside></div>
     <section class="section-card" style="margin-top:18px"><div class="section-title"><div><h2>Free-time windows</h2><p>Each window can limit how much time a visitor requests.</p></div></div><div class="window-list">${state.availability.map(a=>`<div class="window-item"><div><b>${dateLabel(a.date)} · ${clock(mins(a.start))}–${clock(mins(a.end))}</b><small>${esc(a.label)} · maximum ${duration(a.max)}</small></div><button data-remove-window="${a.id}">×</button></div>`).join('')}</div></section>`;
 }
 
@@ -708,7 +1035,6 @@ function initBulletinBoard(){
   const end=()=>{const drag=bulletinRuntime.drag;if(!drag)return;let x=Math.round((drag.x??drag.note.x)/12)*12,y=Math.round((drag.y??drag.note.y)/12)*12;if(!drag.note.float){const occupied=$$('[data-board-note]',board).filter(el=>el!==drag.el).map(el=>({x:parseFloat(el.style.left),y:parseFloat(el.style.top),w:el.offsetWidth,h:el.offsetHeight}));for(let attempt=0;attempt<100&&paperIsOverlap('candidate',{x,y,w:drag.w,h:drag.h},occupied.map((item,index)=>({key:String(index),...item})));attempt++){x+=24;if(x+drag.w>1160){x=24;y+=210;}}}Object.assign(drag.note,{x,y});drag.el.classList.remove('is-dragging');bulletinRuntime.drag=null;save();render();};
   board.addEventListener('pointerup',end);board.addEventListener('pointercancel',end);
 }
-function settingRow(key,title,copy) { return `<div class="setting-row"><div><b>${title}</b><small>${copy}</small></div><button class="switch ${state.share[key]?'on':''}" data-setting="${key}" aria-label="Toggle ${title}"><i></i></button></div>`; }
 
 function insightsView() {
   const open = state.tasks.filter(task => task.progress < 100), remaining = Math.round(open.reduce((total,task)=>total+task.duration*(1-task.progress/100),0));
@@ -743,7 +1069,7 @@ function render() {
 }
 
 const APP_VIEWS=new Set(['today','planner','inbox','paper','board','library','all','requests','share','insights']);
-function setView(view,{history=true}={}) { if(!APP_VIEWS.has(view))view='today';if(['paper','board'].includes(ui.view)&&view!==ui.view)canvasView[ui.view].locked=true;if(view==='requests' && ui.view!=='requests')ui.requestFilter='pending'; ui.view = view; if (view !== 'inbox') { ui.space = null; ui.category = null; } closeNavigationMenu();render(); $('#sidebar').classList.remove('open');$('#menuBtn').setAttribute('aria-expanded','false');$('#mobileMore')?.setAttribute('aria-expanded','false');if(history&&location.hash!==`#${view}`)window.history.pushState({view},'',`#${view}`);window.scrollTo({ top: 0, behavior: 'instant' }); }
+function setView(view,{history=true}={}) { if(!APP_VIEWS.has(view))view='today';if(['paper','board'].includes(ui.view)&&view!==ui.view)canvasView[ui.view].locked=true;if(view==='requests' && ui.view!=='requests')ui.requestFilter='pending'; ui.view = view; if (view !== 'inbox') { ui.space = null; ui.category = null; } closeNavigationMenu();render(); $('#sidebar').classList.remove('open');$('#menuBtn').setAttribute('aria-expanded','false');$('#mobileMore')?.setAttribute('aria-expanded','false');if(history&&location.hash!==`#${view}`)window.history.pushState({view},'',`#${view}`);window.scrollTo({ top: 0, behavior: 'instant' });if(view==='share')void refreshBookingLink();if(view==='requests')void pullCloudState(); }
 function nextRecurringDate(task) {
   const base = new Date(`${task.date || iso()}T12:00:00`);
   if (task.repeat === 'daily') base.setDate(base.getDate() + 1);
@@ -804,10 +1130,6 @@ function exportICS(task) {
   const startTime = task.start.replace(':','') + '00', day = task.date.replaceAll('-','');
   const body = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Life Command//EN\r\nBEGIN:VEVENT\r\nUID:${task.id}@lifecommand\r\nDTSTART:${day}T${startTime}\r\nDTEND:${day}T${endTime}\r\nSUMMARY:${task.title.replaceAll('\n',' ')}\r\nDESCRIPTION:Next action: ${(task.next||'Open Life Command Center').replaceAll('\n',' ')}\r\nEND:VEVENT\r\nEND:VCALENDAR`;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([body], { type: 'text/calendar' })); a.download = `${task.title.replace(/[^a-z0-9]+/gi,'-').toLowerCase()}.ics`; a.click(); URL.revokeObjectURL(a.href); toast('Calendar file created', 'Open it to add this event to your public or private calendar.');
-}
-function visitorPreview() {
-  $('#visitorPreview').innerHTML = `<div class="visitor-shell"><div class="visitor-brand"><b>Life Command · A</b><span>PRIVATE ONE-TIME LINK</span></div><h3>Request focused time</h3><p>Choose an available window. Your request stays pending until A reviews its purpose and impact.</p>${state.availability.map(a=>`<div class="visitor-slot"><div><b>${dateLabel(a.date)} · ${clock(mins(a.start))}–${clock(mins(a.end))}</b><small> Up to ${duration(a.max)}</small></div><button data-visitor-pick>Choose</button></div>`).join('')}<div class="visitor-form"><input placeholder="Your name"><input placeholder="What do you need this time for?"><textarea rows="2" placeholder="What result should this time produce?"></textarea><input placeholder="How urgent and flexible is it?"><button class="primary" data-submit-demo-request>Submit for approval →</button></div></div>`;
-  openModal('shareModal');
 }
 
 function renderSearchResults(query = '') {
@@ -1171,10 +1493,22 @@ document.addEventListener('click', event => {
   const closer = event.target.closest('[data-close]'); if (closer) { closeModal(closer.dataset.close); return; }
   const planChoice=event.target.closest('[data-task-plan-choice]');if(planChoice){$('#taskPlan').value=planChoice.dataset.taskPlanChoice;updateTaskPlanFields();return;}
   const completeTask=event.target.closest('[data-complete-task]');if(completeTask){const task=state.tasks.find(item=>String(item.id)===String(completeTask.dataset.completeTask));if(task)task.progress>=100?requestTaskRestoration(task):requestTaskCompletion(task);return;}
-  const reminderComplete=event.target.closest('[data-reminder-complete]');if(reminderComplete){const task=state.tasks.find(item=>item.id===ui.reminderTaskId);hideTaskReminderPopup();if(task)requestTaskCompletion(task);return;}
-  const reminderSnooze=event.target.closest('[data-reminder-snooze]');if(reminderSnooze){if(ui.reminderTaskId)snoozeTaskReminder(ui.reminderTaskId,10);return;}
-  const reminderStart=event.target.closest('[data-reminder-start]');if(reminderStart){const task=state.tasks.find(item=>item.id===ui.reminderTaskId);hideTaskReminderPopup();if(task)startTimer(task);return;}
-  if(event.target.closest('[data-reminder-close]')){hideTaskReminderPopup();return;}
+  const syncChoice=event.target.closest('[data-sync-choose]');
+  if(syncChoice && sync.conflict){if(reconcileWorkspace(sync.conflict,syncChoice.dataset.syncChoose))void pushCloudState();return;}
+  if(event.target.closest('[data-reminder-complete]')){
+    const task=state.tasks.find(item=>item.id===activeReminder?.taskId);
+    hideTaskReminderPopup({handled:true});if(task)requestTaskCompletion(task);return;
+  }
+  if(event.target.closest('[data-reminder-snooze]')){if(activeReminder?.taskId)snoozeTaskReminder(activeReminder.taskId);return;}
+  if(event.target.closest('[data-reminder-start]')){
+    const task=state.tasks.find(item=>item.id===activeReminder?.taskId);
+    hideTaskReminderPopup({handled:true});if(task)startTimer(task);return;
+  }
+  if(event.target.closest('[data-reminder-board]')){
+    if(activeReminder?.note?.boardId)ui.boardId=activeReminder.note.boardId;
+    hideTaskReminderPopup({handled:true});setView('board');return;
+  }
+  if(event.target.closest('[data-reminder-close]')){hideTaskReminderPopup({handled:true});return;}
   const editTask=event.target.closest('[data-edit-task]');if(editTask){const task=state.tasks.find(item=>String(item.id)===String(editTask.dataset.editTask));if(task)openTaskEditor(task);return;}
   const plannerTask=event.target.closest('[data-planner-task]');if(plannerTask&&!event.target.closest('[data-schedule]')){ui.plannerSelected=Number(plannerTask.dataset.plannerTask);render();toast('Task selected','Choose an hour on the timeline, or drag it there.');return;}
   const plannerHour=event.target.closest('[data-planner-time]');if(plannerHour&&ui.plannerSelected){const task=state.tasks.find(item=>item.id===ui.plannerSelected);if(task){task.date=ui.planningDate;task.start=plannerHour.dataset.plannerTime;task.plan='fixed';save();ui.plannerSelected=null;render();toast('Task placed on the day',`${task.title} is now at ${clock(mins(task.start))}.`);}return;}
@@ -1233,17 +1567,24 @@ document.addEventListener('click', event => {
     if(!r)return;
     if(reqAction.dataset.requestAction==='delete'){deleteRequest(r.id);return;}
     if(r.status!=='pending')return;
+    if(r.source==='booking'){
+      void resolveBookingRequest(r.id,reqAction.dataset.requestAction==='accept'?'approve':'decline',reqAction);
+      return;
+    }
     if (reqAction.dataset.requestAction === 'accept') { r.status='approved';r.resolvedAt=new Date().toISOString(); state.tasks.push({ id:uid(), title:r.purpose, area:'Career', category:'Meetings', duration:r.duration, energy:'medium', date:r.date, start:r.start, plan:'fixed', progress:0, next:r.outcome, timer:false, publish:true, publicTitle:'Scheduled conversation', calendar:true, postponed:0 }); state.tasks.push({ id:uid(), title:`Prepare for: ${r.purpose}`, area:'Career', category:'Meetings', duration:20, energy:'low', date:r.date, start:null, plan:'today', progress:0, next:'Review the request context and expected result', timer:true, publish:false, calendar:false, postponed:0 }); reward(15,'A clear commitment was created'); toast('Request approved','Event and preparation task were added. The request moved to History.'); }
     if (reqAction.dataset.requestAction === 'shorten') { r.duration=30; r.impact='Reduced to 30 minutes; your workout keeps a 30-minute buffer.'; r.safe=true; toast('Shorter option prepared','The request now fits your day better.'); }
     if (reqAction.dataset.requestAction === 'reject') { r.status='declined';r.resolvedAt=new Date().toISOString();state.profile.boundaries++; reward(10,'Protecting priorities is productive'); toast('Request declined','Your planned work remains protected. The request moved to History.'); }
     save(); render(); return;
   }
-  const setting = event.target.closest('[data-setting]'); if (setting) { state.share[setting.dataset.setting]=!state.share[setting.dataset.setting]; save(); render(); return; }
-  if (event.target.closest('[data-copy-link]')) { const input=$('#shareLink'); navigator.clipboard?.writeText(input.value); toast('Private link copied','It will expire according to your access rules.'); return; }
-  if (event.target.closest('[data-preview-share]')) { visitorPreview(); return; }
+  const bookingAction=event.target.closest('[data-booking-action]');
+  if(bookingAction){void changeBookingLink(bookingAction.dataset.bookingAction);return;}
+  if (event.target.closest('[data-copy-link]')) {
+    const input=$('#shareLink');input.value=`${location.origin}/book#${bookingLink.token}`;
+    if(navigator.clipboard)navigator.clipboard.writeText(input.value).then(()=>toast('Booking link copied'),()=>{input.focus();input.select();});else{input.focus();input.select();}
+    return;
+  }
+  if(event.target.closest('[data-open-booking]')&&bookingLink.token){window.open(`/book#${bookingLink.token}`,'_blank','noopener,noreferrer');return;}
   const removeWindow=event.target.closest('[data-remove-window]'); if(removeWindow){state.availability=state.availability.filter(a=>a.id!==Number(removeWindow.dataset.removeWindow));save();render();toast('Window removed');return;}
-  if (event.target.closest('[data-visitor-pick]')) { event.target.textContent='Selected ✓'; return; }
-  if (event.target.closest('[data-submit-demo-request]')) { closeModal('shareModal'); toast('Request submitted','It would now appear in your approval inbox.'); return; }
 });
 
 document.addEventListener('input', event => {
@@ -1281,7 +1622,12 @@ $('#focusExit').addEventListener('pointerdown',event=>{event.preventDefault();se
 $('#accentChoice').addEventListener('click',event=>{const choice=event.target.closest('[data-accent]');if(choice)applyAccent(choice.dataset.accent,{announce:true});});
 $('#settingsBtn').addEventListener('click',openSettings);
 $('#reminderBtn').addEventListener('click',toggleReminders);
-$('#lockWorkspace').addEventListener('click',async()=>{try{await fetch('/api/logout',{method:'POST'});}finally{clearWorkspaceCaches();location.replace('/');}});
+$('#lockWorkspace').addEventListener('click',async()=>{
+  if(sync.dirty && !sync.saving)await pushCloudState();
+  if(sync.dirty || sync.saving){toast('Changes are waiting to sync','Wait for Cloud synced or export a backup before locking.');return;}
+  if(pushStatus.enabled){try{await pushRequest('disable');}catch{toast('Device alerts could not be turned off','Try locking again when you are online.');return;}}
+  try{await fetch('/api/logout',{method:'POST'});}finally{clearWorkspaceCaches();location.replace('/');}
+});
 $('#returnOwnerWorkspace').addEventListener('click',returnOwnerWorkspace);
 $('#testerInviteForm').addEventListener('submit',async event=>{event.preventDefault();const button=event.submitter,name=$('#testerName').value.trim();if(!name)return;button.disabled=true;try{const result=await accountRequest('create_invite',{displayName:name});showInviteLink(result.token);$('#testerName').value='';toast('Tester invitation ready','The link works once and expires in seven days.');}catch(error){toast('Invitation could not be created',error.message);}finally{button.disabled=false;}});
 $('#copyInvite').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#inviteLink').value);toast('Invitation copied','Send it privately to your tester.');}catch{$('#inviteLink').select();toast('Link selected','Copy the selected invitation link.');}});
@@ -1319,6 +1665,7 @@ $('#installApp').addEventListener('click',installWebsite);
 $('#installNudgeAction').addEventListener('click',installWebsite);
 $('#installNudgeDismiss').addEventListener('click',()=>hideInstallNudge(true));
 $('#testReminder').addEventListener('click',testReminderExperience);
+$('#enableDeviceAlerts').addEventListener('click',changeDeviceAlerts);
 $('#reminderLead').addEventListener('change',event=>{state.preferences.reminderLead=Number(event.target.value);save();toast('Reminder timing saved',`Alerts will appear ${event.target.value} minutes before scheduled work.`);});
 $('#addArea').addEventListener('click',()=>{const palette=['#ff7962','#75a6ff','#9cbe52','#9a7bc1','#f2b84b'];taxonomyDraft.push({name:`Category ${taxonomyDraft.length+1}`,color:palette[taxonomyDraft.length%palette.length],originalName:null,categories:[{name:'General',originalName:null}]});renderTaxonomyEditor();});
 $('#saveTaxonomy').addEventListener('click',saveTaxonomy);
@@ -1357,7 +1704,16 @@ $('#taskForm').addEventListener('submit', event => {
   save(); ui.editTaskId=null; closeModal('taskModal'); render();
 });
 $('#taskDelete').addEventListener('click',()=>{const id=ui.editTaskId;if(!id)return;const index=state.tasks.findIndex(task=>task.id===id),removed=clone(state.tasks[index]),layout=clone(state.paper.layout[id]||null),sequenceIndex=state.paper.sequence.indexOf(id),libraryLinks=state.library.filter(item=>item.taskId===id).map(item=>({id:item.id,status:item.status}));libraryLinks.forEach(link=>{const item=state.library.find(entry=>entry.id===link.id);delete item.taskId;if(item.status==='using')item.status='ready';});state.tasks.splice(index,1);delete state.paper.layout[id];state.paper.sequence=state.paper.sequence.filter(x=>x!==id);ui.editTaskId=null;save();closeModal('taskModal');render();toast('Task deleted','It was removed from Paper and its Knowledge links were released.',{label:'Undo',run:()=>{if(!state.tasks.some(task=>task.id===id))state.tasks.splice(Math.max(0,index),0,removed);if(layout)state.paper.layout[id]=layout;if(sequenceIndex>=0&&!state.paper.sequence.includes(id))state.paper.sequence.splice(sequenceIndex,0,id);libraryLinks.forEach(link=>{const item=state.library.find(entry=>entry.id===link.id);if(item){item.taskId=id;item.status=link.status;}});save();render();toast('Task restored','Its Paper position, details and Knowledge links are back.');}});});
-$('#freeForm').addEventListener('submit',event=>{event.preventDefault();state.availability.push({id:uid(),date:$('#freeDate').value,start:$('#freeStart').value,end:$('#freeEnd').value,label:$('#freeLabel').value,max:Number($('#freeMax').value)});save();closeModal('freeModal');toast('Free time published','Visitors can request this window, subject to approval.');render();});
+$('#freeForm').addEventListener('submit',event=>{
+  event.preventDefault();
+  const date=$('#freeDate').value, start=$('#freeStart').value, end=$('#freeEnd').value;
+  if (mins(end)-mins(start)<5 || Date.parse(date+'T'+end)<=Date.now()) {
+    toast('Choose a future window','The end must be after the start, with at least five minutes available.');
+    return;
+  }
+  state.availability.push({id:uid(),date,start,end,timeZone:deviceTimeZone,label:$('#freeLabel').value,max:Number($('#freeMax').value)});
+  save();closeModal('freeModal');toast('Free window saved','Visitors with your booking link can request this time.');render();
+});
 $('#timerToggle').addEventListener('click',()=>{if(!ui.timer)return;ui.timer.running=!ui.timer.running;$('#timerToggle').textContent=ui.timer.running?'Ⅱ':'▶';});
 $('#timerStop').addEventListener('click',finishTimer); $('#timerClose').addEventListener('click',closeTimer);$('#timerComplete').addEventListener('click',()=>{const task=state.tasks.find(item=>item.id===ui.timer?.taskId);if(task)requestTaskCompletion(task);});
 $('#resetBtn').addEventListener('click',()=>{state=clone(seed);state.tasks.forEach(task=>{task.paperMarks={circle:false,tick:false,box:false,star:false,week:false};task.repeat='none';});state.paper={title:'Everything on my mind',strokes:[],shapes:[],texts:[{id:9001,x:7.5,y:11.5,text:'Do what matters. Leave room to breathe.',type:'note'}],layout:{},sequence:[],imports:[]};state.preferences={reminders:false,reminderLead:10,notified:{},snoozed:{}};normalizeStateShape();save();ui={view:'today',space:null,category:null,planningDate:iso(),rescueId:null,timer:null,reminderTaskId:null,taskFilter:'open',requestFilter:'pending',plannerSelected:null,boardId:'workstation',editBoardId:null,boardNoteId:null,boardMenuId:null,paperMenuId:null,libraryId:null,libraryFilter:'active',libraryQuery:''};closeTimer();hideTaskReminderPopup();render();updateReminderUI();toast('Demo restored','All sample data is back.');});
@@ -1381,14 +1737,15 @@ async function registerServiceWorker(){
     navigator.serviceWorker.addEventListener('controllerchange',()=>{if(updateAvailable)showUpdateNudge();});
     const check=()=>{if(document.visibilityState==='visible')registration.update().catch(()=>{});};
     document.addEventListener('visibilitychange',check);setInterval(check,30*60*1000);
-    if(state.preferences?.reminders)registerBackgroundReminders();
+    await registration.periodicSync?.unregister('life-command-reminders').catch(()=>{});
   }catch{}
 }
 if('serviceWorker' in navigator)window.addEventListener('load',registerServiceWorker);
-window.addEventListener('online',()=>{setSyncStatus(sync.dirty?'Saving changes…':'Back online',sync.dirty?'saving':'synced');if(sync.dirty)pushCloudState();else pullCloudState();});
-window.addEventListener('offline',()=>setSyncStatus('Offline · saved in browser','offline'));
-window.addEventListener('focus',scanReminders);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')scanReminders();});
+window.addEventListener('online',()=>{if(sync.conflict)return;if(sync.dirty)void pushCloudState();else void pullCloudState();});
+window.addEventListener('offline',()=>{if(!sync.conflict)setSyncStatus('Working offline','offline');});
+function resumeWorkspace(){void pullCloudState();scanReminders();if(ui.view==='share')void refreshBookingLink();}
+window.addEventListener('focus',resumeWorkspace);document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeWorkspace();});
 let canvasResizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(canvasResizeTimer);canvasResizeTimer=setTimeout(()=>{if(['paper','board'].includes(ui.view)&&canvasView[ui.view].zoom==='fit')applyCanvasView(ui.view,{preserveCenter:true});},120);});
 window.addEventListener('popstate',()=>{const route=location.hash.slice(1);if(APP_VIEWS.has(route))setView(route,{history:false});});
-const initialRoute=location.hash.slice(1);if(APP_VIEWS.has(initialRoute))ui.view=initialRoute;else if(!location.hash)history.replaceState({view:'today'},'','#today');
-if(location.hash.startsWith('#invite=')){setTimeout(visitorPreview,100);} render(); updateTaskPlanFields();updateReminderUI(); initializeCloud();setTimeout(openSharedLibraryCapture,450); setTimeout(showInstallNudge,1400); setInterval(scanReminders,30000); scanReminders();
+const initialRoute=location.hash.slice(1);if(APP_VIEWS.has(initialRoute))ui.view=initialRoute;else if(!location.hash)history.replaceState({view:'today'},'',location.pathname+location.search+'#today');
+render(); updateTaskPlanFields();updateReminderUI(); initializeCloud();setTimeout(openSharedLibraryCapture,450); setTimeout(showInstallNudge,1400); setInterval(scanReminders,15000);

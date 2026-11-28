@@ -165,6 +165,9 @@ Create `.env.local` locally. Never commit it.
 | --- | --- | --- |
 | `ACCESS_SECRET` | Yes | Signs sessions and protects access to the private workspace service |
 | `UPSTREAM_URL` | Deployment-dependent | Overrides the configured persistent workspace service |
+| `BLOB_READ_WRITE_TOKEN` | Production write coordination | Set by connecting a private Vercel Blob store. The store holds a short lease for the existing database. It contains no user data. |
+| `REQUIRE_WRITE_GUARD` | Production write coordination | Set to `1` when the project is linked to the private store, so the API cannot write without acquiring a lease. |
+| `PUSH_PRIVATE_KEY` | Device alerts | VAPID private key generated with `npx web-push generate-vapid-keys`. Keep the same key between deployments. |
 
 Use a long random production secret. Do not reuse a personal password.
 
@@ -186,10 +189,12 @@ Tests use disposable state and do not contact the live user workspace.
 
 - Each account has a separate workspace identifier.
 - Session cookies are signed and support remembered sessions.
-- Workspace writes carry a base revision to detect concurrent changes.
+- Workspace writes carry a base revision. Independent edits merge and overlapping edits prompt for a choice. Pending edits are kept in the browser until the cloud confirms them.
 - Limited backups and completion history support recovery.
 - Device-only preferences include interface accent and canvas zoom.
 - The installed PWA caches the application shell while workspace data continues through authenticated synchronization.
+- To get device reminders with the app closed, enable device alerts in Settings on each supported browser or installed web app. Vercel Queues delivers scheduled Web Push alerts. Notification permission and device settings control whether they appear.
+- In Share, create a guest booking link after adding free time. A link expires after 48 hours and accepts one request. Approval creates a planner task. Guest links disclose only available times and the public labels selected for sharing.
 
 ## Security and privacy
 
