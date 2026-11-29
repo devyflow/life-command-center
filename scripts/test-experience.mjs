@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { mergeWorkspace, sameValue } from '../client/workspace-sync.js';
+import { reminderEntries } from '../client/reminder-times.js';
 
 // Run the actual app handlers with disposable state. No browser, server or live API is used.
 const elements = new Map(), listeners = new Map(), saved = new Map();
@@ -11,7 +13,7 @@ function element() {
     classList:{add(){},remove(){},toggle(){},contains(){return false;}},
     set textContent(value){text=String(value);}, get textContent(){return text;},
     get innerHTML(){return text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');}, set innerHTML(value){text=value;},
-    addEventListener(){},setAttribute(){},closest(){return null;},querySelector(){return element();},querySelectorAll(){return [];},
+    addEventListener(){},setAttribute(){},replaceChildren(){},closest(){return null;},querySelector(){return element();},querySelectorAll(){return [];},
     focus(){},click(){},insertAdjacentHTML(){},setSelectionRange(){}
   };
 }
@@ -24,18 +26,67 @@ const document = {
 const testLocation={hash:'#today'};
 const context = vm.createContext({
   document,location:testLocation,history:{},window:{matchMedia:()=>({matches:false}),scrollTo(){},addEventListener(){},history:{pushState(_state,_title,hash){testLocation.hash=hash;}}},
-  navigator:{},localStorage:{getItem:key=>saved.get(key)||null,setItem:(key,value)=>saved.set(key,value)},
+  navigator:{},localStorage:{getItem:key=>saved.get(key)||null,setItem:(key,value)=>saved.set(key,value),removeItem:key=>saved.delete(key)},
   sessionStorage:{getItem:()=>null,setItem(){}},setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},
-  requestAnimationFrame(){},Event,Blob,URL,console,
+  requestAnimationFrame(){},Event,Blob,URL,AbortSignal,console,mergeWorkspace,sameValue,reminderEntries,
   fetch(){throw new Error('Tests must never call a real API');}
 });
 const source=await readFile(new URL('../client/app.js',import.meta.url),'utf8');
 const bootstrap=source.indexOf('const now=new Date();');
 assert.ok(bootstrap>0);
-vm.runInContext(source.slice(0,bootstrap),context);
+vm.runInContext(source.slice(0,bootstrap).replace(/^import .*;\r?$/gm,''),context);
 const run=code=>vm.runInContext(code,context);
 const read=expression=>JSON.parse(run(`JSON.stringify(${expression})`));
 const reset=()=>run(`state=clone(seed);state.profile={xp:900,streak:6,bestStreak:6,sessions:9,accuratePlans:2,boundaries:1,lastProductive:iso(addDays(-14))};state.tasks=[{id:1,title:'Fixture task',progress:0,duration:30,area:'Career',category:'Projects',repeat:'none'}];normalizeStateShape();sync.ready=false;`);
+
+reset();
+const initial = read('state');
+const remote = structuredClone(initial);
+remote.tasks.push({...initial.tasks[0],id:2,title:'Added on phone'});
+run(`sync.ready=true;sync.revision=1;sync.workspace={id:'owner'};sync.base=clone(state);state.tasks.push({...state.tasks[0],id:3,title:'Added on laptop'});save();`);
+context.fetch = async (_url,request) => {
+  assert.equal(JSON.parse(request.body).syncVersion,2);
+  return {status:409,ok:false,json:async()=>({state:remote,revision:2})};
+};
+await run('pushCloudState()');
+assert.deepEqual(read('state.tasks.map(task=>task.id)').sort(),[1,2,3]);
+assert.equal(run('sync.dirty'),true);
+assert.equal(run('sync.revision'),2);
+let resolveWrite;
+context.fetch = () => new Promise(resolve=>{resolveWrite=resolve;});
+const inflight = run('pushCloudState()');
+run(`state.tasks.push({...state.tasks[0],id:4,title:'Typed during upload'});save();`);
+resolveWrite({ok:true,status:200,json:async()=>({revision:3})});
+await inflight;
+assert.equal(run('sync.dirty'),true,'An older save confirms only the data it uploaded');
+assert.equal(run('sync.base.tasks.some(t=>t.id===4)'),false);
+context.fetch = async ()=>({ok:true,status:200,json:async()=>({revision:4})});
+await run('pushCloudState()');
+assert.equal(run('sync.dirty'),false);
+assert.equal(run('sync.base.tasks.some(t=>t.id===4)'),true);
+
+const pair = {tasks:[{id:1,title:'Original',next:'Original next'}]};
+const local = {tasks:[{id:1,title:'Local',next:'New next'}]};
+const cloud = {tasks:[{id:1,title:'Cloud',next:'Original next'},{id:5,title:'New cloud task'}]};
+assert.deepEqual(mergeWorkspace(pair,local,cloud).conflicts,[['tasks',1,'title']]);
+assert.deepEqual(mergeWorkspace(pair,local,cloud,'cloud').state,{
+  tasks:[{id:1,title:'Cloud',next:'New next'},{id:5,title:'New cloud task'}],
+});
+assert.deepEqual(mergeWorkspace(pair,{tasks:[]},cloud).conflicts,[['tasks',1]],'Deleting a task and editing it prompt for a choice');
+
+run(`state.preferences.reminders=true;state.meta.timeZone=deviceTimeZone;
+const reminderClock = new Date().toTimeString().slice(0,5);
+state.tasks=[{id:71,title:'First reminder',date:iso(),start:reminderClock,progress:0},{id:72,title:'Second reminder',date:iso(),start:reminderClock,progress:0}];
+scanReminders();scanReminders();`);
+assert.equal(run('activeReminder.taskId'),71);
+assert.equal(run('reminderQueue.length'),1);
+run('hideTaskReminderPopup({handled:true});scanReminders();');
+assert.equal(run('activeReminder.taskId'),72,'Closing one reminder presents the next');
+assert.equal(run('reminderQueue.length'),0);
+run('snoozeTaskReminder(72);scanReminders();');
+assert.equal(run('activeReminder'),null,'A snoozed alert stays out of the active queue');
+context.fetch = ()=>{throw new Error('Tests must never call a real API');};
+console.log('Independent phone and laptop edits, edits during upload, conflict review, queued reminders and snooze passed.');
 reset();
 assert.equal(read('state.profile.xp'),900);
 run('updateProgress(1,5)');
@@ -138,6 +189,9 @@ assert.match(run('boardView()'),/data-canvas-lock="board"/,'Bulletin exposes a c
 assert.match(run('boardView()'),/data-canvas-zoom="board:fit"/,'Bulletin can fit the whole board to a phone');
 assert.match(run('boardView()'),/id="bulletinStage"/,'Bulletin uses a scaled stage without changing note positions');
 run(`ui.boardMenuId=1`);assert.match(run('boardView()'),/menu-open/,'Selected Bulletin controls stay open');
+assert.match(run('boardView()'),/data-board-edit="workstation"/,'The active board exposes a rename and surface editor');
+assert.match(run('boardView()'),/data-board-note-font="1:up"/,'Bulletin notes expose text-size controls');
+assert.match(run('boardView()'),/data-board-note-nudge="1:12:0"/,'Bulletin notes expose precise movement controls');
 run(`ui.libraryFilter='active';ui.libraryQuery='presentations'`);
 assert.equal(read(`state.library.filter(libraryMatches).length`),1,'Library search finds an item by its use context');
 run(`state.tasks=[{id:7,title:'Prepare design presentation',next:'Build a visual diagram',area:'Career',category:'Projects',progress:0}];state.library=[{id:8,title:'Visual presentation design toolkit',context:'presentations and teaching',tags:['design','diagram'],status:'ready',minutes:30}];ui.libraryQuery='';`);
@@ -152,8 +206,10 @@ assert.deepEqual(read(`state.tasks[0].sourceLibraryIds`),[8],'Valid Knowledge li
 const manifest=JSON.parse(await readFile(new URL('../client/manifest.webmanifest',import.meta.url),'utf8'));
 assert.equal(manifest.share_target.action,'/?share-target=1','Installed app can receive shared links');
 const serviceWorker=await readFile(new URL('../client/sw.js',import.meta.url),'utf8');
-assert.match(serviceWorker,/periodicsync/,'Supporting installed browsers can check reminders in the background');
-assert.match(serviceWorker,/life-command-static-v20/,'A new cache generation ships account-safe app assets');
+assert.match(serviceWorker,/addEventListener\('push'/,'The service worker receives server-sent reminders');
+assert.match(serviceWorker,/life-command-static-v24/,'The worker updates the assets used by this build');
+assert.match(serviceWorker,/searchParams.set\('notificationAction',action\)/,'Task notifications can return to a deliberate completion review');
+assert.match(serviceWorker,/Snooze 10 min/,'Task notifications expose a snooze action');
 assert.match(serviceWorker,/freshAsset/,'JavaScript and CSS check the network before using stale cache');
 const page=await readFile(new URL('../client/index.html',import.meta.url),'utf8');
 const stylesheet=await readFile(new URL('../client/styles.css',import.meta.url),'utf8');
@@ -166,6 +222,22 @@ assert.match(page,/id="showTaskCategoryCreator"/,'Task capture can create a cate
 assert.match(page,/id="showTaskSubcategoryCreator"/,'Task capture can create a subcategory without leaving the form');
 assert.match(page,/id="completionModal"/,'Task completion uses a deliberate confirmation dialog');
 assert.match(page,/id="taskWeek"/,'Task capture can highlight a task for this week');
+assert.match(page,/id="taskPresetSelect"/,'Task capture exposes reusable presets');
+assert.match(page,/id="navigationMenu"/,'A quick navigation menu keeps major workspaces within one interaction');
+assert.match(page,/id="taskReminderPopup"/,'Scheduled tasks have an in-app reminder fallback');
+assert.match(page,/id="testReminder"/,'People can verify reminder delivery on their current device');
+assert.match(page,/id="timerComplete"/,'The focus timer can complete its active task');
+assert.match(source,/function saveTaskPreset\(\)/,'Task presets can persist the current capture setup');
+assert.match(source,/function applyTaskPreset\(id\)/,'Saved task presets can refill the capture form');
+assert.match(source,/function taskDoneButton\(task/,'All task surfaces share a completion control');
+assert.match(source,/data-complete-task="\$\{task\.id\}"/,'Compact task appearances expose completion');
+assert.match(source,/function renderReminder\(\)/,'Task reminders can appear while the website is open');
+assert.match(source,/await pushRequest\('test'\)/,'Native notification delivery can be tested immediately');
+assert.match(source,/data-paper-object-menu="task:/,'Paper tasks expose a persistent layout menu');
+assert.match(source,/data-paper-font="task:/,'Paper tasks expose text-size controls');
+assert.match(source,/data-paper-nudge="task:/,'Paper tasks expose precise movement controls');
+run(`state.taskPresets=[{id:'study',name:'Study block',area:'Career',category:'College',duration:90,energy:'high',plan:'today',timer:true,paperMarks:{week:true}}];normalizeStateShape();`);
+assert.deepEqual(read(`({name:state.taskPresets[0].name,duration:state.taskPresets[0].duration,week:state.taskPresets[0].paperMarks.week})`),{name:'Study block',duration:90,week:true},'Saved task presets survive state normalization');
 run(`state.tasks[0].paperMarks={...(state.tasks[0].paperMarks||{}),week:true};ui.taskFilter='week';`);
 assert.equal(read(`matchesTaskFilter(state.tasks[0])`),true,'This week filter includes weekly highlighted tasks');
 assert.match(run('taskFilterBar()'),/◆ This week/,'Weekly priorities have a dedicated task filter');

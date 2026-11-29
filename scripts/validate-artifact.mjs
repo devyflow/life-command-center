@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const workerPath = resolve(import.meta.dirname, "../dist/server/index.js");
 const source = await readFile(workerPath, "utf8");
@@ -22,10 +23,11 @@ assert.match(pageHtml, /scanModal/);
 const unauthorized = await worker.fetch(new Request("https://example.test/api/state"), {}, {});
 assert.equal(unauthorized.status, 401);
 
-let stored = null;
+const sqlDb = new DatabaseSync(':memory:');
+sqlDb.exec(await readFile(resolve(import.meta.dirname, '../drizzle/0000_user_state.sql'),'utf8'));
 const DB = { prepare(sql) { return { bind(...args) { return {
-  async first() { return stored; },
-  async run() { stored = { payload:args[3], revision:args[4], updated_at:args[5] }; return { success:true }; },
+  async first() { return sqlDb.prepare(sql).get(...args); },
+  async run() { return {success:true,meta:{changes:sqlDb.prepare(sql).run(...args).changes}}; },
 }; } }; } };
 const headers = { "oai-authenticated-user-id":"user-1", "oai-authenticated-user-email":"user@example.test", origin:"https://example.test" };
 const empty = await worker.fetch(new Request("https://example.test/api/state", { headers }), { DB }, {});
@@ -34,4 +36,10 @@ const saved = await worker.fetch(new Request("https://example.test/api/state", {
 assert.equal(saved.status, 200);
 const conflict = await worker.fetch(new Request("https://example.test/api/state", { method:"PUT", headers:{...headers,"content-type":"application/json"}, body:JSON.stringify({ state:{ tasks:[] }, baseRevision:0 }) }), { DB }, {});
 assert.equal(conflict.status, 409);
+const racingWrite = id => worker.fetch(new Request("https://example.test/api/state", {
+  method:"PUT",headers,body:JSON.stringify({state:{tasks:[{id}]},baseRevision:1,force:true}),
+}),{DB},{});
+const racers = await Promise.all([racingWrite(1),racingWrite(2)]);
+assert.deepEqual(racers.map(item=>item.status).sort(),[200,409],'An old force flag cannot bypass an atomic revision check');
+sqlDb.close();
 console.log("Worker, private entrance, page scanner, persistence, and revision conflicts validated");

@@ -1,41 +1,49 @@
-const CACHE = "life-command-static-v20";
-const REMINDER_CACHE = "life-command-reminders-v1";
-const STATIC = ["/styles.css", "/app.js", "/scene.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
-
-self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(STATIC)).then(() => self.skipWaiting()));
+const CACHE = 'life-command-static-v24';
+const STATIC = ['/styles.css','/app.js','/workspace-sync.js','/reminder-times.js','/scene.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
+self.addEventListener('install',event=>{
+  event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(STATIC)).then(()=>self.skipWaiting()));
 });
-
-self.addEventListener("activate", event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => ![CACHE,REMINDER_CACHE].includes(key)).map(key => caches.delete(key)))).then(() => self.clients.claim()));
+self.addEventListener('activate',event=>{
+  event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>
+    (key.startsWith('life-command-static-') && key!==CACHE) || key==='life-command-reminders-v1',
+  ).map(key=>caches.delete(key)))).then(()=>self.clients.claim()));
 });
-
-self.addEventListener("fetch", event => {
+self.addEventListener('fetch',event=>{
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.origin !== location.origin || url.pathname === "/" || url.pathname.startsWith("/api/")) return;
-  const freshAsset=/\.(?:js|css)$/.test(url.pathname);
-  if(freshAsset){
-    event.respondWith(fetch(event.request).then(response=>{if(response.ok)caches.open(CACHE).then(cache=>cache.put(event.request,response.clone()));return response;}).catch(()=>caches.match(event.request).then(cached=>cached||caches.match(url.pathname))));
-    return;
-  }
-  event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {if (response.ok) caches.open(CACHE).then(cache => cache.put(event.request, response.clone()));return response;})));
+  if (event.request.method!=='GET' || url.origin!==location.origin || !STATIC.includes(url.pathname)) return;
+  const freshAsset = /\.(?:js|css)$/.test(url.pathname);
+  const refresh = async () => {
+    const response = await fetch(event.request);
+    if (response.ok) {
+      const cache = await caches.open(CACHE);
+      await cache.put(url.pathname,response.clone()).catch(()=>{});
+    }
+    return response;
+  };
+  const cached = () => caches.open(CACHE).then(cache=>cache.match(url.pathname));
+  event.respondWith(freshAsset ? refresh().catch(cached) : cached().then(response=>response || refresh()));
 });
-
-self.addEventListener("notificationclick", event => {
+self.addEventListener('push',event=>{
+  const data = event.data?.json();
+  if (!data?.key) return;
+  const options = {
+    body:data.body, tag:data.key, data, icon:'/icon-192.png', badge:'/icon-192.png', renotify:false,
+    actions:data.taskId ? [{action:'complete',title:'Complete'},{action:'snooze',title:'Snooze 10 min'}] : [],
+  };
+  event.waitUntil(self.registration.showNotification(data.title,options).catch(()=>
+    self.registration.showNotification(data.title,{...options,actions:[]}),
+  ));
+});
+self.addEventListener('notificationclick',event=>{
   event.notification.close();
-  const target=event.notification.data?.url||"/";
-  event.waitUntil(clients.matchAll({ type:"window", includeUncontrolled:true }).then(async windows => {if(windows[0]){await windows[0].navigate?.(target);return windows[0].focus();}return clients.openWindow(target);}));
-});
-
-self.addEventListener("periodicsync", event => {
-  if(event.tag!=="life-command-reminders")return;
-  event.waitUntil((async()=>{
-    const response=await fetch("/api/state",{cache:"no-store",credentials:"include"});if(!response.ok)return;
-    const payload=await response.json(),state=payload.state||payload;if(!state.preferences?.reminders)return;
-    const now=new Date(),lead=Number(state.preferences.reminderLead||10),due=[];
-    for(const task of state.tasks||[]){if(task.progress>=100||!task.date||!task.start)continue;const at=new Date(`${task.date}T${task.start}:00`),minutes=(at-now)/60000;if(minutes<=lead&&minutes>=-10)due.push({key:`task-${task.id}-${task.date}-${task.start}`,title:task.title,body:`${minutes<=0?'Scheduled now':`Starts in ${Math.ceil(minutes)} minutes`} · ${task.next||'Open Life Command Center'}`,url:"/"});}
-    for(const note of state.boardNotes||[]){if(note.archived||!note.notifyAt)continue;const minutes=(new Date(note.notifyAt)-now)/60000;if(minutes<=lead&&minutes>=-15)due.push({key:`board-${note.id}-${note.notifyAt}`,title:"A note from your board",body:note.text,url:"/#board"});}
-    const seen=await caches.open(REMINDER_CACHE);
-    for(const item of due){const marker=new Request(`${self.location.origin}/__reminder/${encodeURIComponent(item.key)}`);if(await seen.match(marker))continue;await self.registration.showNotification(item.title,{body:item.body,tag:item.key,data:{url:item.url}});await seen.put(marker,new Response(new Date().toISOString()));}
-  })());
+  const data = event.notification.data || {};
+  const path = data.path==='board' ? 'board' : 'today';
+  const action = ['complete','snooze'].includes(event.action) && data.taskId ? event.action : null;
+  const url = new URL(`/#${path}`,self.location.origin);
+  if (action) {
+    url.searchParams.set('notificationAction',action);
+    url.searchParams.set('taskId',data.taskId);
+    if (data.workspace) url.searchParams.set('workspace',data.workspace);
+  }
+  event.waitUntil(self.clients.openWindow(url.href));
 });

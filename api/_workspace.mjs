@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { withWorkspaceWrite } from "./_write-guard.mjs";
 
 const DEFAULT_UPSTREAM = "https://lcc.aaadhar0.chatgpt.site";
 const REGISTRY_VERSION = 1;
@@ -99,6 +100,7 @@ async function upstreamCookie(origin) {
     method:"POST",
     headers:{ "content-type":"application/json", origin },
     body:JSON.stringify({ secret:process.env.ACCESS_SECRET }),
+    signal:AbortSignal.timeout(5000),
   });
   if (!result.ok) throw new Error("Cloud workspace authentication failed");
   const cookie = (result.headers.get("set-cookie") || "").split(";")[0];
@@ -110,7 +112,7 @@ async function upstreamRequest(method, body) {
   if (!process.env.ACCESS_SECRET) throw new Error("Cloud connection is not configured");
   const origin = String(process.env.UPSTREAM_URL || DEFAULT_UPSTREAM).replace(/\/$/, "");
   const cookie = await upstreamCookie(origin);
-  const options = { method, headers:{ cookie, origin } };
+  const options = { method, headers:{ cookie, origin }, signal:AbortSignal.timeout(8000) };
   if (body !== undefined) {
     options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
@@ -130,18 +132,20 @@ async function writeRaw(state, baseRevision) {
   return upstreamRequest("PUT", { state, baseRevision });
 }
 
-export async function loadRegistry() {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const raw = await readRaw();
-    if (raw.state?.__lccRegistryVersion === REGISTRY_VERSION) return { registry:normalizeRegistry(raw.state), upstreamRevision:raw.revision };
-    const registry = freshRegistry(raw.state, process.env.ACCESS_SECRET);
-    const written = await writeRaw(registry, raw.revision);
-    if (written.response.ok) return { registry, upstreamRevision:Number(written.result.revision || raw.revision + 1) };
-  }
-  throw new Error("Workspace migration is busy. Try again.");
+export async function loadRegistry({initialize = true} = {}) {
+  const raw = await readRaw();
+  if (raw.state?.__lccRegistryVersion === REGISTRY_VERSION) return { registry:normalizeRegistry(raw.state), upstreamRevision:raw.revision };
+  if (!initialize) return { registry:null, upstreamRevision:raw.revision };
+  const ready = await mutateRegistry(()=>{});
+  return { registry:ready.registry, upstreamRevision:ready.upstreamRevision };
 }
 
 export async function mutateRegistry(mutator) {
+  return withWorkspaceWrite(()=>applyRegistryMutation(mutator));
+}
+
+async function applyRegistryMutation(mutator) {
+  const deadline = Date.now()+25_000;
   for (let attempt = 0; attempt < 5; attempt++) {
     const raw = await readRaw();
     const registry = raw.state?.__lccRegistryVersion === REGISTRY_VERSION
@@ -151,6 +155,7 @@ export async function mutateRegistry(mutator) {
     registry.updatedAt = now();
     registry.audit = registry.audit.slice(-MAX_AUDIT);
     if (JSON.stringify(registry).length > 850_000) throw new Error("Combined tester workspaces have reached the prototype storage limit. Export or remove an unused tester workspace before adding more data.");
+    if (Date.now()>deadline) throw new Error("Cloud write timed out. Try again.");
     const written = await writeRaw(registry, raw.revision);
     if (written.response.ok) return { registry, result, upstreamRevision:Number(written.result.revision || raw.revision + 1) };
   }
