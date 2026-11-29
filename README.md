@@ -193,7 +193,7 @@ Tests use disposable state and do not contact the live user workspace.
 - Limited backups and completion history support recovery.
 - Device-only preferences include interface accent and canvas zoom.
 - The installed PWA caches the application shell while workspace data continues through authenticated synchronization.
-- To get device reminders with the app closed, enable device alerts in Settings on each supported browser or installed web app. Vercel Queues delivers scheduled Web Push alerts. Notification permission and device settings control whether they appear.
+- On a phone, open **More → Notifications** to enable device alerts and send a test. Enable alerts on each device where you want them. Vercel Queues delivers scheduled Web Push alerts while the app is closed. Notification permission and device settings control whether they appear.
 - In Share, create a guest booking link after adding free time. A link expires after 48 hours and accepts one request. Approval creates a planner task. Guest links disclose only available times and the public labels selected for sharing.
 
 ## Security and privacy

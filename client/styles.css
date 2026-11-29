@@ -194,3 +194,20 @@ html[data-accent="amber"]{--lime:#f5c95b;--accent-soft:rgba(245,201,91,.2);--acc
 #syncConflictDetails{padding-left:1.2rem;margin-block:4px}
 .workspace-loading [data-open="taskModal"],.workspace-loading [data-open="freeModal"]{opacity:.65;pointer-events:none}
 .task-reminder-popup .task-reminder-close{min-width:44px;min-height:44px}
+
+.mobile-notifications{display:none}
+.notifications-modal{width:min(480px,calc(100vw - 24px));padding:20px}
+.notifications-modal .modal-head{align-items:center}
+.notifications-modal .modal-head button{min-width:44px;min-height:44px}
+.notification-panel{padding:14px;border:1px solid var(--line);border-radius:12px;margin-top:10px}
+.notification-panel h3{margin:0 0 6px;font-size:1rem}
+.notification-panel p{margin:0 0 12px;color:var(--muted);font-size:.9rem;line-height:1.5}
+.notification-controls{display:flex;flex-wrap:wrap;gap:8px}
+.notifications-modal :is(.primary,.secondary,select),.notification-settings-link{min-height:44px;font-size:.875rem}
+.notification-panel .settings-select{margin-top:10px;gap:8px;font-size:.875rem;flex-wrap:wrap}
+.notification-settings-link{margin-top:10px}
+@media(max-width:760px){
+  #reminderBtn{display:none}
+  .sidebar.open .mobile-notifications{display:flex;min-height:44px;margin:8px 0 6px;background:rgba(201,244,108,.12);color:var(--lime)}
+  .notifications-modal{padding:16px}
+}

@@ -207,7 +207,7 @@ const manifest=JSON.parse(await readFile(new URL('../client/manifest.webmanifest
 assert.equal(manifest.share_target.action,'/?share-target=1','Installed app can receive shared links');
 const serviceWorker=await readFile(new URL('../client/sw.js',import.meta.url),'utf8');
 assert.match(serviceWorker,/addEventListener\('push'/,'The service worker receives server-sent reminders');
-assert.match(serviceWorker,/life-command-static-v23/,'The worker updates the assets used by this build');
+assert.match(serviceWorker,/life-command-static-v24/,'The worker updates the assets used by this build');
 assert.match(serviceWorker,/searchParams.set\('notificationAction',action\)/,'Task notifications can return to a deliberate completion review');
 assert.match(serviceWorker,/Snooze 10 min/,'Task notifications expose a snooze action');
 assert.match(serviceWorker,/freshAsset/,'JavaScript and CSS check the network before using stale cache');

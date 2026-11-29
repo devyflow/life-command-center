@@ -309,15 +309,39 @@ let pushStatus = { enabled:false, available:false };
 let activeReminder = null, reminderQueue = [], dismissedReminders = null;
 function updateReminderUI() {
   const enabled = Boolean(state.preferences?.reminders);
-  const deviceOn = pushStatus.enabled && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  const permission = typeof Notification === 'undefined' ? 'unavailable' : Notification.permission;
+  const deviceOn = pushStatus.enabled && permission === 'granted';
   $('#reminderState').textContent = enabled ? (deviceOn ? 'On' : 'Popups') : 'Off';
   $('#reminderBtn').classList.toggle('active',enabled);
-  $('#reminderCapability').textContent = deviceOn
-    ? 'Device alerts are enabled. Your device’s notification settings control how they appear.'
-    : 'In-app reminders work while DVLife is open. Enable device alerts for reminders when it’s closed.';
+  const toggle = $('#toggleTaskReminders');
+  toggle.textContent = enabled ? 'Task reminders on' : 'Task reminders off';
+  toggle.setAttribute('aria-pressed',String(enabled));
+  toggle.disabled = !sync.ready;
+  let message = 'Enable device alerts to get reminders when DVLife is closed.';
+  if (deviceOn) message = 'Device alerts are on. Send a test alert to check this device.';
+  else if (permission === 'denied') message = 'Notifications are blocked. Allow them in your browser or device settings.';
+  else if (isIosDevice() && !isInstalledApp()) message = 'Open DVLife from its Home Screen icon to enable device alerts.';
+  $('#reminderCapability').textContent = message;
   const button = $('#enableDeviceAlerts');
-  button.textContent = deviceOn ? 'Turn off device alerts' : 'Enable device alerts';
+  button.textContent = pushStatus.enabled ? 'Turn off device alerts' : 'Enable device alerts';
   button.disabled = !sync.ready || sync.viewingAsOwner;
+  $('#testReminder').textContent = deviceOn ? 'Send test alert' : 'Preview in-app reminder';
+}
+
+function openNotificationSettings() {
+  const fromSidebar = $('#sidebar').classList.contains('open');
+  if ($('#settingsModal').classList.contains('open')) closeModal('settingsModal');
+  if (fromSidebar) {
+    $('#sidebar').classList.remove('open');
+    $('#menuBtn').setAttribute('aria-expanded','false');
+    $('#mobileMore').setAttribute('aria-expanded','false');
+    $('#mobileMore').focus();
+  }
+  $('#reminderLead').value=String(state.preferences.reminderLead||10);
+  updateReminderUI();
+  openModal('notificationsModal');
+  $('#notificationsTitle').focus();
+  void refreshDeviceAlerts();
 }
 
 function toggleReminders() {
@@ -386,12 +410,12 @@ async function changeDeviceAlerts(event) {
 
 async function testReminderExperience() {
   const task = state.tasks.find(item=>item.progress<100);
-  closeModal('settingsModal');
+  closeModal('notificationsModal');
   if (task && !activeReminder) {
     activeReminder = {taskId:task.id,task,startAt:Date.now()+5*60_000,test:true};
     renderReminder();
   } else if (!task) toast('In-app popup test','Add an open task to preview its reminder.');
-  if (!pushStatus.enabled) return;
+  if (!pushStatus.enabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try { await pushRequest('test'); toast('Test alert queued','Check this device’s notifications in a few seconds.'); }
   catch (error) { toast('Test alert could not be sent',error.message); }
 }
@@ -492,7 +516,7 @@ function openSettings(){
   taxonomyDraft=taxonomyDraftFromState();renderTaxonomyEditor();
   $('#settingsSync').textContent=$('#syncStatus').textContent||'Cloud status unavailable';
   $('#settingsUpdated').textContent=state.meta?.updatedAt?new Date(state.meta.updatedAt).toLocaleString():'No changes yet';
-  $('#reminderLead').value=String(state.preferences.reminderLead||10);updateReminderUI();updateAccentControl();updateCompletedHistoryControl();updateMotivationControl();renderAccountPanel();openModal('settingsModal');refreshDeviceAlerts();
+  updateAccentControl();updateCompletedHistoryControl();updateMotivationControl();renderAccountPanel();openModal('settingsModal');
 }
 function inviteUrl(token){return `${location.origin}/?invite=${encodeURIComponent(token)}`;}
 function showInviteLink(token,label='One-time invitation · expires in 7 days'){
@@ -1621,7 +1645,8 @@ $('#focusBtn').addEventListener('click',toggleFocusMode);$('#focusSidebar').addE
 $('#focusExit').addEventListener('pointerdown',event=>{event.preventDefault();setFocusMode(false);},{passive:false});
 $('#accentChoice').addEventListener('click',event=>{const choice=event.target.closest('[data-accent]');if(choice)applyAccent(choice.dataset.accent,{announce:true});});
 $('#settingsBtn').addEventListener('click',openSettings);
-$('#reminderBtn').addEventListener('click',toggleReminders);
+$('#toggleTaskReminders').addEventListener('click',toggleReminders);
+$$('[data-open-notifications]').forEach(button=>button.addEventListener('click',openNotificationSettings));
 $('#lockWorkspace').addEventListener('click',async()=>{
   if(sync.dirty && !sync.saving)await pushCloudState();
   if(sync.dirty || sync.saving){toast('Changes are waiting to sync','Wait for Cloud synced or export a backup before locking.');return;}
