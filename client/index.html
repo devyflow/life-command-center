@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@1,6..72,500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=workspace-v17">
+  <link rel="stylesheet" href="styles.css?v=workspace-v19">
 </head>
 <body class="workspace-loading">
   <div class="grain" aria-hidden="true"></div>
@@ -58,23 +58,28 @@
   <main>
     <header class="topbar">
       <button class="menu-btn" id="menuBtn" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">☰</button>
-      <div class="command-tools"><button class="capture-trigger" id="captureTrigger"><span>+</span><b>Capture anything…</b><kbd>C</kbd></button><button class="nav-trigger" id="navigationTrigger" aria-controls="navigationMenu" aria-expanded="false"><span>⌘</span><b>Go to</b></button><button class="search-trigger" id="searchTrigger"><span>⌕</span><b>Find anything</b><kbd>/</kbd></button></div>
+      <div class="command-tools"><button type="button" class="capture-trigger" id="captureTrigger"><span aria-hidden="true">+</span><b>Add task</b><kbd>C</kbd></button><button type="button" class="nav-trigger" id="navigationTrigger" aria-label="Go to a section" aria-controls="navigationMenu" aria-expanded="false"><span aria-hidden="true">⌘</span><b>Go to</b></button><button type="button" class="search-trigger" id="searchTrigger" aria-label="Search workspace"><span aria-hidden="true">⌕</span><b>Search</b><kbd>/</kbd></button></div>
       <div class="top-actions"><button class="scene-btn active" id="sceneBtn" title="Toggle spatial effects">◉ <span>3D</span></button><button class="focus-btn" id="focusBtn" title="Enter focus mode">◎ <span>Focus</span></button><div class="today-date"><strong id="dateDay">17</strong><span id="dateMonth">OCT</span></div></div>
     </header>
-    <aside class="navigation-menu" id="navigationMenu" aria-label="Quick navigation" aria-hidden="true">
-      <header><div><small>GO ANYWHERE</small><b>Your whole workspace</b></div><button type="button" id="navigationClose" aria-label="Close navigation">×</button></header>
-      <div class="navigation-menu-grid">
-        <button data-view="today"><span>⌁</span><b>Today</b><small>What needs attention now</small></button>
-        <button data-view="planner"><span>▦</span><b>Hour planner</b><small>Place work on your day</small></button>
-        <button data-view="all"><span>☷</span><b>All tasks</b><small>Search, filter and review</small></button>
-        <button data-view="paper"><span>✎</span><b>Paper page</b><small>See and arrange everything</small></button>
-        <button data-view="board"><span>▤</span><b>Bulletin board</b><small>Keep thoughts in sight</small></button>
-        <button data-view="library"><span>⌘</span><b>Useful library</b><small>Turn saved things into action</small></button>
-      </div>
-      <footer><button type="button" data-open="taskModal">+ Capture a task</button><button type="button" id="navigationSearch">⌕ Find anything</button></footer>
-    </aside>
     <div id="app" class="app-shell" aria-live="polite" inert></div>
   </main>
+
+  <aside class="navigation-menu" id="navigationMenu" aria-label="Quick navigation" aria-hidden="true">
+    <header><b>Go to a section</b><button type="button" id="navigationClose" aria-label="Close navigation">×</button></header>
+    <div class="navigation-menu-grid">
+      <button data-view="today"><span>⌁</span><b>Today</b><small>What needs attention now</small></button>
+      <button data-view="planner"><span>▦</span><b>Hour planner</b><small>Place work on your day</small></button>
+      <button data-view="all"><span>☷</span><b>All tasks</b><small>Search, filter and review</small></button>
+      <button data-view="inbox"><span>↓</span><b>Inbox</b><small>Sort new tasks</small></button>
+      <button data-view="paper"><span>✎</span><b>Paper page</b><small>See and arrange everything</small></button>
+      <button data-view="board"><span>▤</span><b>Bulletin board</b><small>Keep thoughts in sight</small></button>
+      <button data-view="library"><span>⌘</span><b>Useful library</b><small>Turn saved things into action</small></button>
+      <button data-view="requests"><span>↙</span><b>Time requests</b><small>Review pending requests</small></button>
+      <button data-view="share"><span>◎</span><b>Share time</b><small>Manage your booking link</small></button>
+      <button type="button" data-open-notifications><span>◷</span><b>Notifications</b><small>Set up and test alerts</small></button>
+    </div>
+    <footer><button type="button" data-open="taskModal">+ Capture a task</button><button type="button" id="navigationSearch">⌕ Find anything</button></footer>
+  </aside>
 
   <button class="focus-exit" id="focusExit" type="button" aria-label="Exit focus mode"><span>←</span><b>Exit focus</b><small>Esc</small></button>
 
@@ -330,7 +335,7 @@
   <aside class="update-nudge" id="updateNudge" aria-live="polite" hidden><span>↻</span><div><b>A fresher version is ready</b><small>Restart to load interface improvements. Your saved work is safe.</small></div><button id="applyUpdate" type="button">Restart</button><button id="dismissUpdate" class="bare" type="button" aria-label="Dismiss update">×</button></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"><span>✓</span><div><b id="toastTitle">Saved</b><small id="toastText">Your change is ready.</small></div><button id="toastAction" type="button" hidden>Undo</button></div>
   <div class="xp-burst" id="xpBurst"><span>✦</span><b id="xpBurstValue">+10 XP</b><small id="xpBurstText">Momentum earned</small></div>
-  <script type="module" src="/app.js?v=workspace-v17"></script>
+  <script type="module" src="/app.js?v=workspace-v19"></script>
   <script type="module" src="scene.js?v=workspace-v7"></script>
 </body>
 </html>

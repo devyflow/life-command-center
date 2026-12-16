@@ -637,7 +637,10 @@ function matchesTaskFilter(task) {
   if (filter === 'circle') return hasMark(task, 'circle');
   if (filter === 'tick') return hasMark(task, 'tick');
   if (filter === 'week') return hasMark(task, 'week');
-  if (filter === 'review') return task.progress < 100 && (task.postponed >= 2 || !String(task.next || '').trim());
+  if (filter === 'review') {
+    const now = new Date();
+    return taskNeedsReview(task, iso(now), minuteOfDay(now));
+  }
   if (filter === 'not-circle') return !hasMark(task, 'circle');
   if (filter === 'not-tick') return !hasMark(task, 'tick');
   if (filter === 'completed') return task.progress >= 100;
@@ -753,17 +756,40 @@ function pageHead(kicker, title, actions = '') {
   return `<header class="page-head"><div><p class="page-kicker">${kicker}</p><h1>${title}</h1></div>${actions ? `<div class="head-actions">${actions}</div>` : ''}</header>`;
 }
 
-function attentionRail() {
-  const unscheduled = state.tasks.filter(t => t.date === iso() && !t.start && t.plan !== 'inbox' && t.progress < 100).length;
-  const decisions = state.tasks.filter(t => t.plan === 'window' && !t.start && t.decideBy <= iso() && t.progress < 100).length;
-  const requests = state.requests.filter(r => r.status === 'pending').length;
-  const total = unscheduled + decisions + requests;
-  return `<aside class="attention-rail"><div class="attention-copy"><i class="attention-pulse"></i><div><b>${total} item${total===1?'':'s'} need your attention</b><span>${unscheduled} unscheduled today · ${decisions} decision due · ${requests} time requests</span></div></div><button data-attention-open>Review everything →</button></aside>`;
+const minuteOfDay = date => date.getHours() * 60 + date.getMinutes();
+
+function taskAttentionReason(task, day, minute) {
+  if (task.plan !== 'inbox' && task.date && task.date < day) return `Overdue · ${dateLabel(task.date)}`;
+  if (task.plan === 'window' && !task.start && task.decideBy && task.decideBy <= day) return 'Time decision due';
+  if (task.date === day && task.start && mins(task.start) + Number(task.duration) <= minute) return 'Time block ended';
+  if (task.postponed >= 2) return `Moved ${task.postponed} times`;
+  return '';
 }
-function compactTask(task, mode = 'normal') {
-  const meta = task.start ? `${clock(mins(task.start))} · ${duration(task.duration)}` : `${duration(task.duration)} · no time chosen`;
+
+function taskNeedsReview(task, day, minute) {
+  return task.progress < 100 && (Boolean(taskAttentionReason(task, day, minute)) || !String(task.next || '').trim());
+}
+
+function attentionSummary(now) {
+  const day = iso(now), minute = minuteOfDay(now);
+  let review = 0, unscheduled = 0;
+  for (const task of state.tasks) {
+    if (task.progress >= 100) continue;
+    if (taskAttentionReason(task, day, minute)) review++;
+    else if (task.date === day && !task.start && task.plan !== 'inbox') unscheduled++;
+  }
+  const requests = state.requests.filter(r => r.status === 'pending').length;
+  return { review, unscheduled, requests, total:review + unscheduled + requests };
+}
+
+function attentionRail({ review, unscheduled, requests, total }) {
+  if (!total) return '';
+  return `<aside class="attention-rail"><div class="attention-copy"><i class="attention-pulse"></i><div><b>${total} item${total===1?' needs':'s need'} attention</b><span>${review} to review · ${unscheduled} unscheduled today · ${requests} time requests</span></div></div><button type="button" data-view="today">Review on Today</button></aside>`;
+}
+function compactTask(task, mode = 'normal', reason = '') {
+  const meta = reason || (task.start ? `${clock(mins(task.start))} · ${duration(task.duration)}` : `${duration(task.duration)} · no time chosen`);
   const action = mode === 'risk' ? `<button data-rescue-open="${task.id}">Resolve</button>` : mode === 'flex' ? `<button data-place-task="${task.id}">Place it</button>` : `<button data-start-now="${task.id}">Start</button>`;
-  return `<div class="compact-task"><i class="state-edge ${mode}"></i><div><b>${esc(task.title)}</b><small>${meta} · ${esc(task.area)} / ${esc(task.category)}</small></div><div class="compact-task-actions">${taskDoneButton(task,'compact-complete')}<button class="compact-edit" data-edit-task="${task.id}" aria-label="Edit ${esc(task.title)}">Edit</button>${action}</div></div>`;
+  return `<div class="compact-task"><i class="state-edge ${mode}" aria-hidden="true"></i><div><b>${esc(task.title)}</b><small>${esc(meta)} · ${esc(task.area)} / ${esc(task.category)}</small></div><div class="compact-task-actions">${taskDoneButton(task,'compact-complete')}<button class="compact-edit" data-edit-task="${task.id}" aria-label="Edit ${esc(task.title)}">Edit</button>${action}</div></div>`;
 }
 function createQuickTask(title) {
   const clean=String(title||'').trim();if(!clean)return null;
@@ -771,29 +797,98 @@ function createQuickTask(title) {
   const task={id:uid(),title:clean,area:area.name,category,duration:30,energy:'medium',date:null,start:null,plan:'inbox',progress:0,next:'',timer:true,publish:false,calendar:false,repeat:'none',postponed:0,progressLocked:true,completionHistory:[],paperMarks:{circle:false,tick:false,box:false,star:false,week:false},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   state.tasks.unshift(task);save();return task;
 }
-function todayView() {
-  const tasks = state.tasks.filter(t => t.date === iso() && t.plan !== 'inbox' && t.progress < 100);
-  const scheduled = tasks.filter(t => t.start).sort((a,b)=>mins(a.start)-mins(b.start));
-  const unscheduled = tasks.filter(t => !t.start);
-  const decisionDue = state.tasks.filter(t => t.plan === 'window' && !t.start && t.decideBy <= iso() && t.progress < 100);
-  const risk = [...new Map([...tasks.filter(t=>t.postponed>=2), ...decisionDue].map(t=>[t.id,t])).values()];
-  const nowTask = scheduled.find(t=>t.progress<100) || unscheduled[0];
-  const next = scheduled.filter(t=>t.id!==nowTask?.id).slice(0,3);
-  const remaining = Math.round(tasks.reduce((n,t)=>n+t.duration*(1-t.progress/100),0));
+function todayView(now = new Date()) {
+  const day = iso(now);
+  const minute = minuteOfDay(now);
+  const open = state.tasks.filter(task => task.progress < 100);
+  const tasks = open.filter(task => task.date === day && task.plan !== 'inbox');
+  const scheduled = tasks.filter(task => task.start).sort((left, right) => mins(left.start) - mins(right.start));
+  const unscheduled = tasks.filter(task => !task.start);
+  const remaining = Math.round(tasks.reduce((sum, task) => sum + task.duration * (1 - task.progress / 100), 0));
+  const week = open.filter(task => hasMark(task, 'week'));
+  const weekWaiting = week.filter(task => task.date !== day).slice(0, 5);
+  const pending = state.requests.filter(request => request.status === 'pending').length;
+
+  const needsAttention = open.map(task => ({ task, reason:taskAttentionReason(task, day, minute) })).filter(({ reason }) => reason);
+  const riskIds = new Set(needsAttention.map(({ task }) => task.id));
+  const active = scheduled.filter(task => mins(task.start) <= minute && mins(task.start) + Number(task.duration) > minute);
+  const future = scheduled.filter(task => mins(task.start) > minute);
+  const focus = active[0] || future[0] || unscheduled.find(task => !riskIds.has(task.id));
+  const overlapping = active.slice(1);
+  const next = future.filter(task => task.id !== focus?.id).slice(0, 3);
+  const needsReview = open.filter(task => taskNeedsReview(task, day, minute)).length;
   const momentum = momentumStatus();
-  const weekTasks=state.tasks.filter(t=>t.progress<100&&hasMark(t,'week'));
-  const weekWaiting=weekTasks.filter(t=>t.date!==iso()).slice(0,5);
-  const needsReview=state.tasks.filter(t=>t.progress<100&&(t.postponed>=2||!String(t.next||'').trim())).length;
-  return `${pageHead(new Date().toLocaleDateString('en-US',{weekday:'long',day:'numeric',month:'long'}).toUpperCase(), `Today, clearly.<br><em>Nothing out of sight.</em>`, `<button class="secondary" data-view="all">All open tasks</button><button class="primary" data-open="taskModal">+ Capture</button>`)}
-    <section class="daily-path" aria-label="Daily workflow"><div class="daily-path-copy"><small>YOUR DAILY PATH</small><b>Capture → This week → Today → Work now → Review</b></div><form id="quickCaptureForm" class="quick-capture"><input id="quickCaptureTitle" aria-label="Quick capture task title" placeholder="Type a task and release it from your mind…" autocomplete="off"><button type="submit">Capture</button></form><div class="daily-path-steps"><button data-open="taskModal"><i>1</i><span>Capture</span></button><button data-week-review><i>2</i><span>This week <b>${weekTasks.length}</b></span></button><button data-view="today"><i>3</i><span>Today <b>${tasks.length}</b></span></button>${nowTask?`<button data-start-now="${nowTask.id}"><i>4</i><span>Work now</span></button>`:'<button disabled><i>4</i><span>Work now</span></button>'}<button data-review-week><i>5</i><span>Review <b>${needsReview}</b></span></button></div></section>
-    <section class="metric-row"><article class="metric"><small>OPEN TODAY</small><strong>${tasks.length}</strong><span>${unscheduled.length} still need a time</span></article><article class="metric"><small>REMAINING LOAD</small><strong>${duration(remaining)}</strong><span>${remaining>300?'Protect your focus blocks':'Achievable with breathing room'}</span></article><article class="metric"><small>PRODUCTIVE RHYTHM</small><strong>${state.profile.streak} days</strong><span>Rest never resets this</span></article><article class="metric accent"><small>MOMENTUM</small><strong>${state.profile.xp} XP</strong><span>${momentum.current.symbol} ${momentum.current.name}</span></article></section>
-    <div class="today-flow">
-      ${nowTask ? `<article class="now-card"><div><p class="eyebrow">NOW · RECOMMENDED NEXT ACTION</p><h2>${esc(nowTask.title)}</h2><p>${duration(Math.round(nowTask.duration*(1-nowTask.progress/100)))} remaining · ${nowTask.energy} energy · ${nowTask.progress}% complete</p><p class="next-action">Next: ${esc(nowTask.next||'Define the first physical action')}</p></div><div class="now-actions">${taskDoneButton(nowTask,'now-complete')}<button class="defer" data-edit-task="${nowTask.id}">Edit task</button><button class="defer" data-rescue-open="${nowTask.id}">Not now</button><button class="start-now" data-start-now="${nowTask.id}">▶ Start focus</button></div></article>` : `<div class="empty"><b>Nothing is demanding your attention.</b>Enjoy the open space or capture what matters.</div>`}
-      <div class="today-columns"><section class="attention-section"><div class="section-title"><div><h2>Next</h2><p>The next visible commitments, in order.</p></div><button class="ghost-btn" data-view="planner">Timeline →</button></div>${next.length?next.map(t=>compactTask(t)).join(''):'<div class="empty"><b>No next commitment.</b>Your schedule has room.</div>'}<div class="mini-timeline">${[8,11,14,17,20,22].map(h=>`<div class="mini-hour"><span>${h>12?h-12:h}${h>=12?'p':'a'}</span><i class="${scheduled.some(t=>mins(t.start)>=h*60&&mins(t.start)<(h+3)*60)?'busy':'open'}"></i></div>`).join('')}</div></section>
-      <section class="attention-section danger"><div class="section-title"><div><h2>At risk</h2><p>These can be missed unless you decide.</p></div></div>${risk.length?risk.map(t=>compactTask(t,'risk')).join(''):'<div class="empty"><b>Nothing at risk.</b>Your commitments are covered.</div>'}</section></div>
-      <section class="attention-section flexible"><div class="section-title"><div><h2>Unscheduled today</h2><p>Belongs today, but has no hour. These never disappear into a list.</p></div><button class="ghost-btn" data-view="planner">Place on timeline →</button></div>${unscheduled.length?unscheduled.map(t=>compactTask(t,'flex')).join(''):'<div class="empty"><b>Every task has a home.</b>No floating commitments today.</div>'}</section>
-      <section class="weekly-review"><div class="section-title"><div><p class="eyebrow">◆ THIS WEEK</p><h2>Choose what deserves today.</h2><p>${weekTasks.length} weekly priorit${weekTasks.length===1?'y':'ies'} · ${needsReview} open task${needsReview===1?'':'s'} need clarification or recovery</p></div><button class="ghost-btn" data-week-review>Open weekly view →</button></div><div class="weekly-queue">${weekWaiting.length?weekWaiting.map(task=>`<article><div><b>${esc(task.title)}</b><small>${esc(task.area)} / ${esc(task.category)} · ${task.progress}% complete</small></div>${taskDoneButton(task,'weekly-complete')}<button data-edit-task="${task.id}">Edit</button><button class="weekly-today" data-today-pick="${task.id}">Choose for today</button></article>`).join(''):'<div class="empty"><b>No weekly task is waiting outside Today.</b>Mark any task with ◆ when it deserves attention this week.</div>'}</div></section>
-    </div>`;
+  const progress = focus ? Math.max(0, Math.min(100, Number(focus.progress) || 0)) : 0;
+  const dateText = now.toLocaleDateString(undefined, { weekday:'long', month:'long', day:'numeric' });
+
+  return `<div class="today-dashboard">
+    <header class="today-heading" data-today-clock="heading">
+      <div><p class="today-date-label">${esc(dateText)}</p><h1>Today</h1><p class="today-day-label">${tasks.length ? `${tasks.length} open ${tasks.length === 1 ? 'task' : 'tasks'} · ${duration(remaining)} left` : 'Your day is clear.'}</p></div>
+      <div class="head-actions"><button type="button" class="secondary" data-open-task-list>Open tasks</button><button type="button" class="primary" data-plan-today>Plan day</button></div>
+    </header>
+
+    <form id="quickCaptureForm" class="quick-capture today-capture" aria-label="Quick capture">
+      <label for="quickCaptureTitle"><span aria-hidden="true">+</span><span>Quick capture</span></label>
+      <input id="quickCaptureTitle" aria-label="Quick capture task title" placeholder="Add a task to Inbox…" autocomplete="off">
+      <button type="submit">Capture</button>
+    </form>
+
+    <div class="day-shortcuts" data-today-clock="shortcuts" aria-label="Review queues">
+      <button type="button" data-today-section="today-attention" class="day-shortcut ${needsAttention.length ? 'has-attention' : ''}"><span>Needs attention</span><strong>${needsAttention.length}</strong></button>
+      <button type="button" data-today-section="today-unscheduled" class="day-shortcut"><span>Needs a time</span><strong>${unscheduled.length}</strong></button>
+      <button type="button" data-today-section="today-week" class="day-shortcut"><span>This week</span><strong>${week.length}</strong></button>
+      <button type="button" data-view="requests" class="day-shortcut"><span>Time requests</span><strong>${pending}</strong></button>
+    </div>
+
+    <div class="today-focus-grid">
+      ${focus ? `<section class="focus-card" data-today-clock="focus" aria-labelledby="today-focus-title">
+        <div class="focus-card-head"><span class="focus-status"><i aria-hidden="true"></i>${focus === active[0] ? 'Scheduled now' : focus.start ? `Up next at ${clock(mins(focus.start))}` : 'Ready to start'}</span><span class="focus-category">${esc(focus.area)} / ${esc(focus.category)}</span></div>
+        <h2 id="today-focus-title">${esc(focus.title)}</h2>
+        <div class="focus-next"><small>Next action</small><p>${esc(focus.next || 'Choose the first small action.')}</p></div>
+        <div class="focus-progress"><progress max="100" value="${progress}" aria-label="Task progress"></progress><small>${progress}% · ${duration(Math.round(focus.duration*(1-progress/100)))} left</small></div>
+        <div class="focus-card-actions">
+          <button type="button" class="start-now" data-start-now="${focus.id}">Start focus</button>
+          ${taskDoneButton(focus,'now-complete')}
+          <button type="button" class="defer" data-edit-task="${focus.id}">Edit task</button>
+          <button type="button" class="defer" data-rescue-open="${focus.id}">Not now</button>
+        </div>
+      </section>` : `<section class="focus-card focus-empty" data-today-clock="focus" aria-labelledby="today-focus-title"><h2 id="today-focus-title">No task selected for focus</h2><p>${needsAttention.length ? 'Review the items that need attention, then choose what to work on.' : 'Capture a task or open the planner when you’re ready.'}</p><button type="button" class="start-now" ${needsAttention.length ? 'data-today-section="today-attention"' : 'data-open="taskModal"'}>${needsAttention.length ? 'Review tasks' : 'Add a task'}</button></section>`}
+      <section class="attention-section upcoming-section" data-today-clock="schedule" aria-labelledby="today-upcoming-title">
+        <div class="section-title"><div><h2 id="today-upcoming-title">Schedule</h2></div><button type="button" class="ghost-btn" data-plan-today>Timeline</button></div>
+        ${overlapping.length ? `<section class="schedule-overlap" aria-labelledby="today-overlap-title">
+          <h3 id="today-overlap-title">Also scheduled now</h3>
+          ${overlapping.map(task => compactTask(task,'normal',`Overlaps now · ${clock(mins(task.start))} · ${duration(task.duration)}`)).join('')}
+        </section>` : ''}
+        <div class="schedule-upcoming"><h3>Coming up</h3>${next.length ? next.map(task => compactTask(task)).join('') : '<div class="empty"><b>No more times booked today.</b>Check the planner for other days.</div>'}</div>
+      </section>
+    </div>
+
+    ${glanceRail()}
+    <div class="today-review-grid">
+      <section id="today-attention" class="attention-section danger" data-today-clock="attention" tabindex="-1" aria-labelledby="today-attention-title">
+        <div class="section-title"><div><h2 id="today-attention-title">Needs attention <span class="section-count">${needsAttention.length}</span></h2><p>Overdue work, missed time blocks and decisions</p></div></div>
+        ${needsAttention.length ? needsAttention.map(({ task, reason }) => compactTask(task,'risk',reason)).join('') : '<div class="empty"><b>Nothing waiting for a decision.</b></div>'}
+      </section>
+      <section id="today-unscheduled" class="attention-section flexible" data-today-clock="unscheduled" tabindex="-1" aria-labelledby="today-unscheduled-title">
+        <div class="section-title"><div><h2 id="today-unscheduled-title">Unscheduled today <span class="section-count">${unscheduled.length}</span></h2><p>Part of today, still waiting for a time</p></div><button type="button" class="ghost-btn" data-plan-today>Planner</button></div>
+        ${unscheduled.length ? unscheduled.map(task => compactTask(task,'flex')).join('') : '<div class="empty"><b>Every task today has a time.</b></div>'}
+      </section>
+    </div>
+
+    <section id="today-week" class="weekly-review" data-today-clock="week" tabindex="-1" aria-labelledby="today-week-title">
+      <div class="section-title"><div><h2 id="today-week-title">This week <span class="section-count">${week.length}</span></h2><p>Weekly priorities you can bring into today</p></div><button type="button" class="ghost-btn" data-week-review>View all</button></div>
+      <div class="weekly-queue">${weekWaiting.length ? weekWaiting.map(task=>`<article><div><b>${esc(task.title)}</b><small>${esc(task.area)} / ${esc(task.category)} · ${task.progress}% complete</small></div>${taskDoneButton(task,'weekly-complete')}<button type="button" data-edit-task="${task.id}">Edit</button><button type="button" class="weekly-today" data-today-pick="${task.id}">Choose for today</button></article>`).join('') : '<div class="empty"><b>No weekly task is waiting outside Today.</b>Use the weekly mark on any task to pin it here.</div>'}</div>
+    </section>
+
+    <div class="today-footer">
+      <section class="today-rhythm" aria-label="Your momentum">
+        <div><span>Productive days</span><strong>${state.profile.streak}</strong></div>
+        <div><span>Momentum</span><strong>${state.profile.xp} XP</strong><small>${esc(momentum.current.name)}</small></div>
+        <button type="button" class="ghost-btn" data-view="insights">Insights</button>
+      </section>
+      <details class="daily-path" data-today-clock="path" aria-label="Daily workflow"><summary>YOUR DAILY PATH</summary><div class="daily-path-steps"><button type="button" data-open="taskModal"><span>Capture</span></button><button type="button" data-week-review><span>This week <b>${week.length}</b></span></button><button type="button" data-view="today"><span>Today <b>${tasks.length}</b></span></button>${focus ? `<button type="button" data-start-now="${focus.id}">Work now</button>` : ''}<button type="button" data-review-week><span>Review <b>${needsReview}</b></span></button></div></details>
+    </div>
+  </div>`;
 }
 
 function hourRows() { return Array.from({ length: 17 }, (_, i) => { const h = i + 6,time=`${String(h).padStart(2,'0')}:00`; return `<div class="hour-row"><time>${clock(h * 60)}</time><div class="hour-line" data-planner-time="${time}" title="Drop a task at ${clock(h*60)}"></div></div>`; }).join(''); }
@@ -816,7 +911,7 @@ function plannerView() {
   const pending = state.requests.filter(r => r.date === date && r.status === 'pending');
   const blocks = [...scheduled.map(t => positionedBlock(t)), ...windows.map(a => positionedBlock(a, 'free')), ...pending.map(r => positionedBlock({ ...r, purpose: r.purpose }, 'pending'))].join('');
   const decisions = flexible.filter(t => t.plan === 'window');
-  return `${pageHead('AN HOUR-BY-HOUR VIEW', `Plan the day.<br><em>Keep room for life.</em>`, `<button class="secondary" data-date-shift="-1">← Previous</button><button class="secondary" data-date-today>Today</button><button class="secondary" data-date-shift="1">Next →</button><button class="primary" data-open="freeModal">+ Mark free time</button>`)}
+  return `${pageHead(esc(dayLong(date)), 'Hour planner', `<button class="secondary" data-date-shift="-1">Previous</button><button class="secondary" data-date-today>Today</button><button class="secondary" data-date-shift="1">Next</button><button class="primary" data-open="freeModal">Mark free time</button>`)}
     <div class="planner-layout">
       <section class="calendar-board"><div class="calendar-head"><span>${date === iso() ? 'TODAY' : 'DAY'}</span><div><strong>${dayLong(date)}</strong><span>${scheduled.length} commitments · ${duration(scheduled.reduce((n,t)=>n+t.duration,0))}</span><small class="planner-drag-hint">Drag any task block to a new hour</small></div></div><div class="timeline">${hourRows()}${blocks}</div></section>
       <aside class="planner-side">
@@ -831,7 +926,7 @@ function inboxView() {
   if (ui.space) tasks = tasks.filter(t => t.area === ui.space);
   if (ui.category) tasks = state.tasks.filter(t => t.category === ui.category && (!ui.space||t.area===ui.space) && t.progress < 100);
   const title = ui.category || ui.space || 'Your inbox';
-  return `${pageHead('CAPTURE FIRST, DECIDE SECOND', `${esc(title)}.<br><em>Nothing gets lost.</em>`, `<button class="primary" data-open="taskModal">+ Capture something</button>`)}
+  return `${pageHead(ui.category || ui.space ? 'Inbox' : '', esc(title), `<button class="primary" data-open="taskModal">Add task</button>`)}
     <div class="filter-bar"><button class="filter-chip ${!ui.space&&!ui.category?'active':''}" data-filter="all">All captures</button>${state.taxonomy.map(area=>`<button class="filter-chip ${ui.space===area.name?'active':''}" data-filter="${esc(area.name)}">${esc(area.name)}</button>`).join('')}</div>
     <div class="inbox-layout"><section class="section-card"><div class="section-title"><div><h2>${tasks.length} things need a decision</h2><p>Keep categories useful without putting everything in one crowded list.</p></div></div><div class="task-list">${tasks.length ? tasks.map(taskCard).join('') : '<div class="empty"><b>Inbox zero.</b>Everything has been clarified.</div>'}</div></section>
     <aside class="triage-card"><p class="eyebrow">60-SECOND TRIAGE</p><h3>Ask only what matters.</h3><p>Every capture should become a clear action, a scheduled commitment, a waiting item or something you consciously release.</p><div class="triage-steps"><span><b>01</b> What does “done” mean?</span><span><b>02</b> What is the smallest next action?</span><span><b>03</b> Does it need time or only a deadline?</span><span><b>04</b> Which part of your life owns it?</span></div></aside></div>`;
@@ -841,8 +936,8 @@ function allView() {
   const query = (ui.allQuery || '').toLowerCase();
   const open = state.tasks.filter(matchesTaskFilter).filter(t => !query || [t.title,t.area,t.category,t.next].some(v=>String(v||'').toLowerCase().includes(query)));
   const groups = state.taxonomy.map(area=>area.name);
-  return `${pageHead('THE GUARANTEED ESCAPE HATCH', `Every task.<br><em>No hidden corners.</em>`, `<button class="primary" data-open="taskModal">+ Capture</button>`)}
-    <div class="all-toolbar"><input id="allSearch" value="${esc(ui.allQuery||'')}" placeholder="Filter every task by title, area, category or next action…"><span class="all-summary">${open.length} visible · ${state.tasks.filter(t=>t.progress>=100).length} completed</span></div>
+  return `${pageHead('', 'All tasks', `<button class="primary" data-open="taskModal">Add task</button>`)}
+    <div class="all-toolbar"><input id="allSearch" aria-label="Search tasks" value="${esc(ui.allQuery||'')}" placeholder="Search by task, category or next action"><span class="all-summary">${open.length} visible · ${state.tasks.filter(t=>t.progress>=100).length} completed</span></div>
     ${taskFilterBar()}
     <details class="signal-guide"><summary>What the task signals mean</summary><div><span><b>◯ Important</b> Costly to ignore</span><span><b>◆ This week</b> Needs attention this week</span><span><b>★ Today focus</b> Deliberately chosen today</span><span><b>✓ Ready</b> Next action is known</span><span><b>□ Protected</b> Defend its scheduled time</span></div></details>
     <div class="status-legend"><span><i style="background:var(--coral)"></i>At risk</span><span><i style="background:var(--violet)"></i>Flexible or undecided</span><span><i style="background:var(--lime)"></i>Ready to act</span><span><i style="background:#a4a8a4"></i>Inbox</span></div>
@@ -1070,24 +1165,103 @@ function insightsView() {
   </div>`;
 }
 
+let todayClockTimer = null;
+let todayRenderedAt = 0;
+let todayRefreshAt = 0;
+
+function scheduleTodayRefresh(now) {
+  clearTimeout(todayClockTimer);
+  if (ui.view !== 'today') return;
+
+  const day = iso(now), minute = minuteOfDay(now);
+  let nextMinute = 1440;
+  for (const task of state.tasks) {
+    if (task.progress >= 100 || task.plan === 'inbox' || task.date !== day || !task.start) continue;
+    const start = mins(task.start), end = start + Number(task.duration);
+    if (start > minute) nextMinute = Math.min(nextMinute, start);
+    if (end > minute) nextMinute = Math.min(nextMinute, end);
+  }
+  const next = new Date(now);
+  next.setHours(0, nextMinute, 0, 0);
+  todayRenderedAt = now.getTime();
+  todayRefreshAt = next.getTime();
+  // Use the next real local minute if a clock change moved the target behind us.
+  if (todayRefreshAt <= todayRenderedAt) todayRefreshAt = (Math.floor(todayRenderedAt / 60000) + 1) * 60000;
+  todayClockTimer = setTimeout(refreshTodayClock, todayRefreshAt - todayRenderedAt);
+}
+
+function updateTodayIndicators(now, attention) {
+  const day = iso(now);
+  const todayOpen = state.tasks.filter(task => task.date === day && task.plan !== 'inbox' && task.progress < 100).length;
+  $('#todayCount').textContent = todayOpen;
+  $('#dateDay').textContent = now.getDate();
+  $('#dateMonth').textContent = now.toLocaleDateString('en-US',{month:'short'}).toUpperCase();
+  const mobileToday = $('#mobileTodayCount'), mobileAttention = $('#mobileAttentionCount');
+  if (mobileToday) { mobileToday.textContent = todayOpen || ''; mobileToday.hidden = !todayOpen; }
+  if (mobileAttention) { mobileAttention.textContent = attention.total || ''; mobileAttention.hidden = !attention.total; }
+}
+
+function refreshTodayClock() {
+  const dashboard = $('.today-dashboard');
+  if (ui.view !== 'today' || document.hidden || !dashboard) return;
+  const now = new Date(), timestamp = now.getTime();
+  if (timestamp >= todayRenderedAt && timestamp < todayRefreshAt) return;
+
+  // Replace only time-sensitive sections. Keep the live input and mobile keyboard in place.
+  const template = document.createElement('template');
+  template.innerHTML = todayView(now);
+  for (const current of $$('[data-today-clock]', dashboard)) {
+    const fresh = $(`[data-today-clock="${current.dataset.todayClock}"]`, template.content);
+    if (current.tagName === 'DETAILS') fresh.open = current.open;
+    if (current.isEqualNode(fresh)) continue;
+    const focused = document.activeElement;
+    const containsFocus = current.contains(focused);
+    const matchingControl = containsFocus && $$('button,summary', fresh).find(control => control.isEqualNode(focused));
+    current.replaceWith(fresh);
+    if (containsFocus) {
+      if (!matchingControl && !fresh.hasAttribute('tabindex')) fresh.tabIndex = -1;
+      (matchingControl || fresh).focus({ preventScroll:true });
+    }
+  }
+  updateTodayIndicators(now, attentionSummary(now));
+  scheduleTodayRefresh(now);
+}
+
 function render() {
   const renderers = { today: todayView, planner: plannerView, inbox: inboxView, paper: paperView, board: boardView, library: libraryView, all: allView, requests: requestsView, share: shareView, insights: insightsView };
-  $('#app').innerHTML = attentionRail() + glanceRail() + (renderers[ui.view] || todayView)();
-  $('#quickCaptureForm')?.addEventListener('submit',event=>{event.preventDefault();const input=$('#quickCaptureTitle'),task=createQuickTask(input?.value);if(!task)return;reward(5,'A thought became a trusted capture');toast('Captured in Inbox','Add details only when the task needs them.');render();});
+  const previousCapture = $('#quickCaptureTitle');
+  const captureFocused = previousCapture && document.activeElement === previousCapture;
+  const now = new Date();
+  const attention = attentionSummary(now);
+  $('#app').innerHTML = ui.view === 'today' ? todayView(now) : attentionRail(attention) + glanceRail() + (renderers[ui.view] || todayView)();
+  scheduleTodayRefresh(now);
+  const captureInput = $('#quickCaptureTitle');
+  if (captureInput && previousCapture) {
+    captureInput.value = previousCapture.value;
+    if (captureFocused) {
+      captureInput.focus({ preventScroll:true });
+      captureInput.setSelectionRange(previousCapture.selectionStart, previousCapture.selectionEnd);
+    }
+  }
+  $('#quickCaptureForm')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const task = createQuickTask(captureInput?.value);
+    if (!task) return;
+    captureInput.value = '';
+    reward(5, 'A thought became a trusted capture');
+    toast('Captured in Inbox', 'Add details only when the task needs them.');
+    render();
+  });
   renderLifeTree();
   $$('.nav-item,.mobile-nav button[data-view],.navigation-menu [data-view]').forEach(b => { const active=b.dataset.view===ui.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current'); });
-  const todayOpen = state.tasks.filter(t => t.date === iso() && t.progress < 100).length;
-  $('#todayCount').textContent = todayOpen; $('#plannerCount').textContent = state.tasks.filter(t => t.date === ui.planningDate && t.progress < 100).length;
+  updateTodayIndicators(now, attention);
+  $('#plannerCount').textContent = state.tasks.filter(t => t.date === ui.planningDate && t.progress < 100).length;
   $('#inboxCount').textContent = state.tasks.filter(t => t.plan === 'inbox' && t.progress < 100).length;
   $('#allCount').textContent = state.tasks.filter(t => t.progress < 100).length;
   $('#paperCount').textContent = state.tasks.filter(t => t.progress < 100).length;
   $('#boardCount').textContent = state.boardNotes.filter(note=>!note.archived).length;
   $('#libraryCount').textContent = state.library.filter(item=>!['done','archived'].includes(item.status)).length;
   $('#requestCount').textContent = state.requests.filter(r => r.status === 'pending').length;
-  const attentionCount=state.tasks.filter(t=>(t.date===iso()&&!t.start&&t.plan!=='inbox'&&t.progress<100)||(t.plan==='window'&&!t.start&&t.decideBy<=iso()&&t.progress<100)).length+state.requests.filter(r=>r.status==='pending').length;
-  const mobileToday=$('#mobileTodayCount'),mobileAttention=$('#mobileAttentionCount');
-  if(mobileToday){mobileToday.textContent=todayOpen||'';mobileToday.hidden=!todayOpen;}
-  if(mobileAttention){mobileAttention.textContent=attentionCount||'';mobileAttention.hidden=!attentionCount;}
   if (ui.view === 'paper') requestAnimationFrame(initPaperBoard);
   if (ui.view === 'board') requestAnimationFrame(initBulletinBoard);
 }
@@ -1478,8 +1652,18 @@ function initPaperBoard() {
 document.addEventListener('click', event => {
   const sourceUse=event.target.closest('[data-source-use]');if(sourceUse){applySourceSuggestion(sourceUse.dataset.sourceUse);return;}
   const scanRegion=event.target.closest('[data-scan-region]');if(scanRegion){const item=scanRuntime.candidates.find(entry=>entry.id===Number(scanRegion.dataset.scanRegion));if(item){item.included=!item.included;renderScanCandidates();}return;}
+  const daySection = event.target.closest('[data-today-section]');
+  if (daySection) {
+    if (document.body.classList.contains('focus-mode')) setFocusMode(false, { announce:false });
+    const section = document.getElementById(daySection.dataset.todaySection);
+    section?.focus({ preventScroll:true });
+    section?.scrollIntoView({ block:'start' });
+    return;
+  }
+  if (event.target.closest('[data-plan-today]')) { ui.planningDate=iso(); setView('planner'); return; }
+  if (event.target.closest('[data-open-task-list]')) { ui.taskFilter='open'; ui.allQuery=''; setView('all'); return; }
   if(event.target.closest('[data-week-review]')){ui.taskFilter='week';setView('all');return;}
-  if(event.target.closest('[data-review-week]')){ui.taskFilter='review';setView('all');return;}
+  if(event.target.closest('[data-review-week]')){ui.taskFilter='review';ui.allQuery='';setView('all');return;}
   const todayPick=event.target.closest('[data-today-pick]');if(todayPick){const task=state.tasks.find(item=>item.id===Number(todayPick.dataset.todayPick));if(task){task.date=iso();task.plan='today';task.start=null;task.paperMarks||={circle:false,tick:false,box:false,star:false,week:false};task.paperMarks.star=true;task.updatedAt=new Date().toISOString();save();render();toast('Chosen for today','It is now visible in Today and ready to place on the hour planner.');}return;}
   const view = event.target.closest('[data-view]'); if (view) { event.preventDefault(); setView(view.dataset.view); return; }
   const canvasLock=event.target.closest('[data-canvas-lock]');if(canvasLock){setCanvasLock(canvasLock.dataset.canvasLock);return;}
@@ -1536,7 +1720,6 @@ document.addEventListener('click', event => {
   const editTask=event.target.closest('[data-edit-task]');if(editTask){const task=state.tasks.find(item=>String(item.id)===String(editTask.dataset.editTask));if(task)openTaskEditor(task);return;}
   const plannerTask=event.target.closest('[data-planner-task]');if(plannerTask&&!event.target.closest('[data-schedule]')){ui.plannerSelected=Number(plannerTask.dataset.plannerTask);render();toast('Task selected','Choose an hour on the timeline, or drag it there.');return;}
   const plannerHour=event.target.closest('[data-planner-time]');if(plannerHour&&ui.plannerSelected){const task=state.tasks.find(item=>item.id===ui.plannerSelected);if(task){task.date=ui.planningDate;task.start=plannerHour.dataset.plannerTime;task.plan='fixed';save();ui.plannerSelected=null;render();toast('Task placed on the day',`${task.title} is now at ${clock(mins(task.start))}.`);}return;}
-  if (event.target.closest('[data-attention-open]')) { setView('all'); return; }
   const startNow = event.target.closest('[data-start-now]'); if (startNow) { const task=state.tasks.find(t=>t.id===Number(startNow.dataset.startNow)); if(task) startTimer(task); return; }
   const placeTask = event.target.closest('[data-place-task]'); if (placeTask) { const task=state.tasks.find(t=>t.id===Number(placeTask.dataset.placeTask)); if(task) ui.planningDate=task.date||iso(); setView('planner'); return; }
   const searchTask = event.target.closest('[data-search-task]'); if(searchTask){const task=state.tasks.find(t=>t.id===Number(searchTask.dataset.searchTask));ui.allQuery=task?.title||'';closeModal('searchModal');setView('all');return;}
@@ -1768,7 +1951,7 @@ async function registerServiceWorker(){
 if('serviceWorker' in navigator)window.addEventListener('load',registerServiceWorker);
 window.addEventListener('online',()=>{if(sync.conflict)return;if(sync.dirty)void pushCloudState();else void pullCloudState();});
 window.addEventListener('offline',()=>{if(!sync.conflict)setSyncStatus('Working offline','offline');});
-function resumeWorkspace(){void pullCloudState();scanReminders();if(ui.view==='share')void refreshBookingLink();}
+function resumeWorkspace(){refreshTodayClock();void pullCloudState();scanReminders();if(ui.view==='share')void refreshBookingLink();}
 window.addEventListener('focus',resumeWorkspace);document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeWorkspace();});
 let canvasResizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(canvasResizeTimer);canvasResizeTimer=setTimeout(()=>{if(['paper','board'].includes(ui.view)&&canvasView[ui.view].zoom==='fit')applyCanvasView(ui.view,{preserveCenter:true});},120);});
 window.addEventListener('popstate',()=>{const route=location.hash.slice(1);if(APP_VIEWS.has(route))setView(route,{history:false});});

@@ -207,7 +207,7 @@ const manifest=JSON.parse(await readFile(new URL('../client/manifest.webmanifest
 assert.equal(manifest.share_target.action,'/?share-target=1','Installed app can receive shared links');
 const serviceWorker=await readFile(new URL('../client/sw.js',import.meta.url),'utf8');
 assert.match(serviceWorker,/addEventListener\('push'/,'The service worker receives server-sent reminders');
-assert.match(serviceWorker,/life-command-static-v24/,'The worker updates the assets used by this build');
+assert.match(serviceWorker,/life-command-static-v26/,'The worker updates the assets used by this build');
 assert.match(serviceWorker,/searchParams.set\('notificationAction',action\)/,'Task notifications can return to a deliberate completion review');
 assert.match(serviceWorker,/Snooze 10 min/,'Task notifications expose a snooze action');
 assert.match(serviceWorker,/freshAsset/,'JavaScript and CSS check the network before using stale cache');
@@ -249,6 +249,28 @@ run(`state.tasks[0].paperMarks.week=true;state.tasks[0].date=iso(addDays(2));sta
 assert.equal(read(`matchesTaskFilter(state.tasks[0])`),true,'Review filter finds tasks without a clear next action');
 assert.match(run('todayView()'),/YOUR DAILY PATH/,'Today shows the complete daily workflow');
 assert.match(run('todayView()'),/Choose for today/,'Weekly priorities can move into Today directly');
+
+const reviewDay = read(`(() => {
+  const time = new Date(2026, 11, 14, 10, 20);
+  const scheduled = { ...state.tasks[0], date:iso(time), plan:'fixed', duration:30, next:'Open notes' };
+  state.tasks = [
+    { ...scheduled, id:1, title:'First appointment', start:'10:00' },
+    { ...scheduled, id:2, title:'Overlapping appointment', start:'10:10' },
+    { ...scheduled, id:3, title:'Missed appointment', start:'09:00' },
+    { ...scheduled, id:4, date:'2026-12-13' },
+    { ...scheduled, id:5, date:'2026-12-15', plan:'window', decideBy:iso(time) },
+    { ...scheduled, id:6, postponed:2 },
+    { ...scheduled, id:7, next:' ' },
+    { ...scheduled, id:8, progress:100, next:'' },
+  ];
+  return {
+    review:state.tasks.filter(task => taskNeedsReview(task,iso(time),minuteOfDay(time))).map(task => task.id),
+    dashboard:todayView(time),
+  };
+})()`);
+assert.deepEqual(reviewDay.review,[3,4,5,6,7],'Review includes every open task that needs a decision or next action');
+assert.match(reviewDay.dashboard,/data-review-week><span>Review <b>5<\/b>/,'Today reports the same Review total');
+assert.match(reviewDay.dashboard,/Also scheduled now[\s\S]*?<b>Overlapping appointment<\/b>/,'Overlapping appointments stay visible while the first one is in focus');
 assert.match(source,/data-progress-lock="\$\{task\.id\}"/,'Every task card has its own progress lock');
 assert.match(source,/class="completion-record"/,'Completed tasks show their completion record and recovery control');
 assert.match(stylesheet,/\.task-capture-form\{min-height:0;overflow-y:auto/,'The add and edit task form owns a reliable scroll area');
