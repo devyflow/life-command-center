@@ -1,4 +1,4 @@
-const CACHE = 'life-command-static-v28';
+const CACHE = 'life-command-static-v29';
 const STATIC = ['/styles.css','/app.js','/workspace-sync.js','/reminder-times.js','/scene.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(STATIC)).then(()=>self.skipWaiting()));

@@ -267,6 +267,8 @@ html {
 
 .today-dashboard {
   display: grid;
+  /* Keep the board's horizontal scroll inside the note strip. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   color: var(--ink);
 }
@@ -501,7 +503,36 @@ html {
 .today-dashboard .daily-path summary { color: var(--workspace-muted); font-size: .78rem; font-weight: 750; cursor: pointer; padding: 8px 0; }
 .today-dashboard .daily-path-steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .today-dashboard .daily-path-steps button { font-size: .8rem; min-height: 44px; }
-.today-dashboard .glance-rail { margin: 0; }
+.today-dashboard .glance-rail { min-width: 0; margin: 0; }
+.today-dashboard .glance-items { min-width: 0; }
+.today-dashboard .glance-items b { overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .today-dashboard .glance-rail { display: block; }
+  .today-dashboard .glance-items {
+    display: flex;
+    gap: 10px;
+    padding-block: 5px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+  }
+  .today-dashboard .glance-items article {
+    flex: 0 0 min(17rem, 92%);
+    min-width: 0;
+    scroll-snap-align: start;
+  }
+  .today-dashboard .glance-items article div { flex-wrap: wrap; gap: 8px; }
+  .today-dashboard .glance-items b { font-family: inherit; font-size: .93rem; line-height: 1.45; font-weight: 600; }
+  .today-dashboard .glance-items small { font-size: .75rem; opacity: 1; }
+  .today-dashboard .glance-items button, .today-dashboard .glance-open {
+    min-height: 44px;
+    padding-inline: 8px;
+    font: inherit;
+    font-size: .875rem;
+    font-weight: 650;
+    color: var(--ink);
+  }
+}
 
 /* Task lists and forms use the same readable scale. */
 .task-row .task-title { font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
