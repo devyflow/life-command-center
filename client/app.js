@@ -532,8 +532,17 @@ async function renderAccountPanel(){
     const response=await fetch('/api/accounts',{cache:'no-store'});if(!response.ok)throw new Error('Account details unavailable');const payload=await response.json();sync.account=payload;
     const current=payload.current;title.textContent=payload.workspace.isOwn?payload.workspace.name:`Viewing ${payload.workspace.name}`;role.textContent=current.role;ownerTools.hidden=current.role!=='owner';testerTools.hidden=current.role!=='tester';
     if(current.role==='owner'){
-      copy.textContent='Create a separate tester workspace, reset access, or open a tester space when support access is enabled.';
-      $('#testerList').innerHTML=(payload.testers||[]).map(tester=>`<article class="tester-row"><div><b>${esc(tester.displayName)}</b><small>${esc(tester.accessId)} · ${tester.status}${tester.ownerAccess?' · support access on':' · support access off'}</small></div><div class="tester-actions">${tester.status==='active'&&tester.ownerAccess?`<button type="button" data-tester-open="${tester.workspaceId}">Open workspace</button>`:''}<button type="button" data-tester-export="${tester.id}">Export</button><button type="button" data-tester-reset="${tester.id}">Reset link</button><button type="button" data-tester-status="${tester.id}" data-next-status="${tester.status==='active'?'disable':'enable'}">${tester.status==='active'?'Disable':'Enable'}</button><button class="danger" type="button" data-tester-delete="${tester.id}">Delete</button></div></article>`).join('')||'<div class="empty"><b>No tester accounts yet.</b>Create a one-time invitation for your friend.</div>';
+      copy.textContent='With support access, you can open or export an active workspace and create a passphrase reset link.';
+      $('#testerList').innerHTML=(payload.testers||[]).map(tester=>{
+        const active=tester.status==='active';
+        const support=active&&tester.ownerAccess;
+        const status=active?(support?'active · support access on':'active · support access off'):tester.status;
+        return `<article class="tester-row"><div><b>${esc(tester.displayName)}</b><small>${esc(tester.accessId)} · ${esc(status)}</small></div><div class="tester-actions">
+          ${support?`<button type="button" data-tester-open="${tester.workspaceId}">Open workspace</button><button type="button" data-tester-export="${tester.id}">Export</button><button type="button" data-tester-reset="${tester.id}">Reset link</button>`:''}
+          <button type="button" data-tester-status="${tester.id}" data-next-status="${active?'disable':'enable'}">${active?'Disable':'Enable'}</button>
+          <button class="danger" type="button" data-tester-delete="${tester.id}">Delete</button>
+        </div></article>`;
+      }).join('')||'<div class="empty"><b>No tester accounts yet.</b>Create a one-time invitation for your friend.</div>';
       $('#pendingInviteList').innerHTML=(payload.pendingInvites||[]).map(invite=>`<article class="tester-row compact"><div><b>${esc(invite.displayName||'Tester invitation')}</b><small>${invite.type==='reset'?'Passphrase reset':'Tester setup'} · expires ${new Date(invite.expiresAt).toLocaleDateString()}</small></div><button type="button" data-invite-cancel="${invite.id}">Cancel</button></article>`).join('')||'<div class="empty compact">No active invitation links.</div>';
       $('#accountAudit').innerHTML=(payload.audit||[]).map(item=>`<div><span>${esc(item.actorName)}</span><b>${esc(item.action.replaceAll('_',' '))}</b><small>${new Date(item.at).toLocaleString()}</small></div>`).join('')||'<div class="empty compact">No account events yet.</div>';
     }else{

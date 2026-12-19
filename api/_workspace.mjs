@@ -162,6 +162,11 @@ async function applyRegistryMutation(mutator) {
   throw new Error("Another device changed the workspace. Try again.");
 }
 
+export function allowsOwnerSupport(tester, workspace) {
+  return !!workspace && tester?.role === "tester" && tester.status === "active" && tester.ownerAccess === true
+    && workspace.ownerAccountId === tester.id && workspace.id === tester.workspaceId;
+}
+
 export function accountFromSession(registry, session) {
   if (!session?.claims) return null;
   const account = registry.accounts[session.claims.accountId];
@@ -174,8 +179,7 @@ export function accountFromSession(registry, session) {
   if (!workspace) return null;
   if (account.role === "owner") {
     if (workspace.id !== account.workspaceId) {
-      const target = Object.values(registry.accounts).find(item => item.workspaceId === workspace.id);
-      if (!target || target.status !== "active" || !target.ownerAccess) return null;
+      if (!allowsOwnerSupport(registry.accounts[workspace.ownerAccountId], workspace)) return null;
     }
   } else if (workspace.id !== account.workspaceId) return null;
   return { account, workspace };
@@ -225,7 +229,7 @@ export async function activateInvite(token, displayName, password, ownerAccess, 
     if (!invite || Date.parse(invite.expiresAt) <= Date.now()) throw new Error("This invitation has expired or was already used.");
     if (invite.type === "reset") {
       const account = registry.accounts[invite.accountId];
-      if (!account || account.status !== "active") throw new Error("This account is unavailable.");
+      if (!allowsOwnerSupport(account, registry.workspaces[account?.workspaceId])) throw new Error("This reset link is no longer available.");
       account.password = passwordRecord(password);
       account.sessionVersion = Number(account.sessionVersion || 1) + 1;
       account.failedAttempts = 0; account.lockedUntil = null; invite.usedAt = now();
@@ -256,7 +260,7 @@ export async function createInvite(ownerId, displayName, type = "tester", accoun
     if (type === "tester" && Object.values(registry.accounts).filter(account => account.role === "tester" && account.status === "active").length >= MAX_TESTERS) throw new Error("The tester limit has been reached.");
     if (type === "reset") {
       const target = registry.accounts[accountId];
-      if (!target || target.role !== "tester") throw new Error("Tester account not found.");
+      if (!allowsOwnerSupport(target, registry.workspaces[target?.workspaceId])) throw new Error("This tester workspace is not available.");
     }
     registry.invites = registry.invites.filter(item => !item.usedAt && Date.parse(item.expiresAt) > Date.now());
     registry.invites.push({ id:randomUUID(), tokenHash:tokenHash(token), type, accountId, displayName:String(displayName || "Tester").trim().slice(0, 60), createdBy:ownerId, createdAt:now(), expiresAt, usedAt:null });
@@ -264,6 +268,10 @@ export async function createInvite(ownerId, displayName, type = "tester", accoun
     return true;
   });
   return { ...output, token, expiresAt };
+}
+
+function discardSupportResets(registry, accountId) {
+  registry.invites = registry.invites.filter(item => item.type !== "reset" || item.accountId !== accountId);
 }
 
 export async function updateTester(ownerId, accountId, action) {
@@ -275,6 +283,7 @@ export async function updateTester(ownerId, accountId, action) {
     else if (action === "enable") { target.status = "active"; target.sessionVersion += 1; }
     else if (action === "delete") { const workspaceId=target.workspaceId; audit(registry,ownerId,"tester_deleted",accountId); delete registry.workspaces[workspaceId]; delete registry.accounts[target.id]; for(const [id,item] of Object.entries(registry.sessions))if(item.accountId===target.id)delete registry.sessions[id]; registry.invites=registry.invites.filter(item=>item.accountId!==target.id); return true; }
     else throw new Error("Unsupported account action.");
+    discardSupportResets(registry, accountId);
     audit(registry,ownerId,`tester_${action}d`,accountId);
     return true;
   });
@@ -284,6 +293,7 @@ export async function setOwnerAccess(accountId, allowed) {
   return mutateRegistry(registry => {
     const account = registry.accounts[accountId];
     if (!account || account.role !== "tester" || account.status !== "active") throw new Error("Tester account not found.");
+    if (!allowed || !account.ownerAccess) discardSupportResets(registry, accountId);
     account.ownerAccess = Boolean(allowed);
     audit(registry,accountId,allowed ? "owner_support_enabled" : "owner_support_disabled",account.workspaceId);
     return account.ownerAccess;

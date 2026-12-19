@@ -221,7 +221,7 @@
           </div>
           <div class="account-tester-tools" id="accountTesterTools" hidden>
             <div class="access-id-card"><span>Your Access ID</span><b id="testerAccessId"></b><small>Use this with your passphrase on another device.</small></div>
-            <label class="support-toggle"><input id="ownerAccessToggle" type="checkbox"><span><b>Owner support access</b><small>Allow the workspace owner to open this tester space when support is needed.</small></span></label>
+            <label class="support-toggle"><input id="ownerAccessToggle" type="checkbox"><span><b>Owner support access</b><small>Allow the owner to open this workspace, download a copy and create passphrase reset links. Turning this off cancels unused reset links. Your recovery codes still work.</small></span></label>
           </div>
           <div class="account-security-tools" id="accountSecurityTools">
             <div class="account-subsection"><div class="account-subhead"><b>Passphrase & recovery</b><small id="recoveryStatus">Recovery status loading…</small></div><form id="changePasswordForm" class="account-inline-form"><input id="currentPassword" type="password" autocomplete="current-password" required placeholder="Current passphrase"><input id="newPassword" type="password" autocomplete="new-password" minlength="10" required placeholder="New passphrase (10+ characters)"><button class="secondary" type="submit">Change passphrase</button></form><div class="account-inline-form"><input id="recoveryPassword" type="password" autocomplete="current-password" placeholder="Current passphrase"><button class="secondary" id="generateRecoveryCodes" type="button">Create new recovery codes</button></div><div class="recovery-codes" id="recoveryCodes" hidden><b>Save these one-time codes somewhere safe</b><pre id="recoveryCodeText"></pre><button class="secondary" id="copyRecoveryCodes" type="button">Copy codes</button></div></div>
@@ -335,7 +335,7 @@
   <aside class="update-nudge" id="updateNudge" aria-live="polite" hidden><span>↻</span><div><b>A fresher version is ready</b><small>Restart to load interface improvements. Your saved work is safe.</small></div><button id="applyUpdate" type="button">Restart</button><button id="dismissUpdate" class="bare" type="button" aria-label="Dismiss update">×</button></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"><span>✓</span><div><b id="toastTitle">Saved</b><small id="toastText">Your change is ready.</small></div><button id="toastAction" type="button" hidden>Undo</button></div>
   <div class="xp-burst" id="xpBurst"><span>✦</span><b id="xpBurstValue">+10 XP</b><small id="xpBurstText">Momentum earned</small></div>
-  <script type="module" src="/app.js?v=workspace-v20"></script>
+  <script type="module" src="/app.js?v=workspace-v21"></script>
   <script type="module" src="scene.js?v=workspace-v7"></script>
 </body>
 </html>
