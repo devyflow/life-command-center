@@ -23,7 +23,7 @@
         <div class="field password"><input id="password" type="password" minlength="10" autocomplete="current-password" required aria-label="Passphrase" placeholder="Passphrase"><button id="reveal" type="button" aria-label="Show passphrase">◉</button></div>
         <button class="generate" id="generatePass" type="button" hidden>Generate a strong passphrase</button>
         <button class="mode-link" id="recoveryToggle" type="button">Use a recovery code</button>
-        <label class="remember support" id="supportChoice" hidden><input id="ownerAccess" type="checkbox" checked><span><b>Allow owner support access</b><small>The workspace owner may open this tester space to help with testing. You can turn this off later.</small></span></label>
+        <label class="remember support" id="supportChoice" hidden><input id="ownerAccess" type="checkbox" checked><span><b>Allow owner support access</b><small>The owner can open this workspace, download a copy and create passphrase reset links. You can turn this off later in settings.</small></span></label>
         <label class="remember"><input id="stayLoggedIn" type="checkbox" checked><span><b>Keep me signed in on this device</b><small>Stay signed in for one year, unless you use Lock workspace or clear browser data.</small></span></label>
         <button class="submit" id="submit" type="submit">Open command center →</button><div class="status" id="status" role="alert"></div>
       </form>
@@ -49,7 +49,18 @@
       const response=await fetch('/api/unlock',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),result=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(result.error||'These access details are not correct.');
       if(inviteToken){form.hidden=true;success.classList.add('show');document.getElementById('createdAccessId').textContent=result.account.accessId;if(result.recoveryCodes?.length){document.getElementById('createdCodes').hidden=false;document.getElementById('createdCodeText').textContent=result.recoveryCodes.join('\n');}history.replaceState({},'',location.pathname);}
-      else location.replace('/');
+      else {
+        const query = new URLSearchParams(location.search);
+        const action = query.get('notificationAction');
+        const taskId = query.get('taskId');
+        if (['complete','snooze'].includes(action) && /^\d+$/.test(taskId)) {
+          const destination = new URL('/',location.origin);
+          destination.searchParams.set('notificationAction',action);
+          destination.searchParams.set('taskId',taskId);
+          if (query.has('workspace')) destination.searchParams.set('workspace',query.get('workspace'));
+          location.replace(destination.href);
+        } else location.replace('/');
+      }
     }catch(error){status.textContent=error.message;password.select();submit.disabled=false;submit.textContent=inviteToken?'Create tester space →':'Open command center →';}});
     document.getElementById('enterWorkspace').addEventListener('click',()=>location.replace('/'));
   </script>

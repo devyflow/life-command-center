@@ -1,5 +1,5 @@
 import { createSession, clearedSessionCookie, json, readJsonBody, REMEMBERED_SESSION_SECONDS, sameOrigin, sessionCookie, sessionDetails } from "./_auth.mjs";
-import { accountFromSession, cancelInvite, changePassword, createInvite, createWorkspaceBackup, loadRegistry, publicAccount, regenerateRecoveryCodes, restoreWorkspaceBackup, revokeOtherSessions, revokeSession, setOwnerAccess, updateTester } from "./_workspace.mjs";
+import { accountFromSession, allowsOwnerSupport, cancelInvite, changePassword, createInvite, createWorkspaceBackup, loadRegistry, publicAccount, regenerateRecoveryCodes, restoreWorkspaceBackup, revokeOtherSessions, revokeSession, setOwnerAccess, updateTester } from "./_workspace.mjs";
 
 const context=request=>({ip:String(request.headers["x-forwarded-for"]||request.headers["x-real-ip"]||"unknown").split(",")[0].trim(),userAgent:request.headers["user-agent"]||""});
 const claimsFor=(account,workspaceId=account.workspaceId,sessionId=null)=>({accountId:account.id,workspaceId,role:account.role,sessionVersion:account.sessionVersion,sessionId});
@@ -21,11 +21,23 @@ export default async function handler(request,response){
     const resolved=session.legacy?{account:registry.accounts.owner,workspace:registry.workspaces.owner}:accountFromSession(registry,session);if(!resolved)return json(response,{error:"This session is no longer active"},401);
     if(request.method==="GET")return json(response,payload(registry,resolved,session));
     if(action==="create_invite"){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);const made=await createInvite(resolved.account.id,body.displayName,"tester");return json(response,{ok:true,token:made.token,expiresAt:made.expiresAt});}
-    if(action==="reset_link"){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);const target=registry.accounts[body.accountId],made=await createInvite(resolved.account.id,target?.displayName,"reset",body.accountId);return json(response,{ok:true,token:made.token,expiresAt:made.expiresAt});}
     if(action==="cancel_invite"){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);await cancelInvite(resolved.account.id,body.inviteId);return json(response,{ok:true});}
-    if(action==="switch_workspace"){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);const target=registry.workspaces[body.workspaceId],tester=Object.values(registry.accounts).find(item=>item.workspaceId===body.workspaceId);if(!target||!tester||tester.status!=="active"||!tester.ownerAccess)return json(response,{error:"This tester workspace is not available"},403);setCookie(response,session,resolved.account,target.id,session.claims?.sessionId);return json(response,{ok:true,workspace:{id:target.id,name:target.name}});}
+    if(["switch_workspace","export_tester","reset_link"].includes(action)){
+      if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);
+      const switching=action==="switch_workspace";
+      const workspaceId=switching ? body.workspaceId : registry.accounts[body.accountId]?.workspaceId;
+      const workspace=registry.workspaces[workspaceId];
+      const tester=registry.accounts[switching ? workspace?.ownerAccountId : body.accountId];
+      if(!allowsOwnerSupport(tester,workspace))return json(response,{error:"This tester workspace is not available"},403);
+      if(action==="reset_link"){
+        const made=await createInvite(resolved.account.id,tester.displayName,"reset",tester.id);
+        return json(response,{ok:true,token:made.token,expiresAt:made.expiresAt});
+      }
+      if(action==="export_tester")return json(response,{ok:true,exportedAt:new Date().toISOString(),account:publicAccount(tester),state:workspace.state,revision:workspace.revision});
+      setCookie(response,session,resolved.account,workspace.id,session.claims?.sessionId);
+      return json(response,{ok:true,workspace:{id:workspace.id,name:workspace.name}});
+    }
     if(["disable","enable","delete"].includes(action)){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);await updateTester(resolved.account.id,body.accountId,action);return json(response,{ok:true});}
-    if(action==="export_tester"){if(resolved.account.role!=="owner")return json(response,{error:"Owner access required"},403);const target=registry.accounts[body.accountId],workspace=target&&registry.workspaces[target.workspaceId];if(!target||target.role!=="tester"||!workspace)throw new Error("Tester account not found.");return json(response,{ok:true,exportedAt:new Date().toISOString(),account:publicAccount(target),state:workspace.state,revision:workspace.revision});}
     if(action==="owner_access"){if(resolved.account.role!=="tester")return json(response,{error:"Tester account required"},403);await setOwnerAccess(resolved.account.id,body.allowed===true);return json(response,{ok:true,allowed:body.allowed===true});}
     if(action==="change_password"){const changed=await changePassword(resolved.account.id,body.currentPassword,body.newPassword,context(request));setCookie(response,session,changed.result.account,resolved.workspace.id,changed.result.deviceSession.id);return json(response,{ok:true});}
     if(action==="generate_recovery_codes"){const made=await regenerateRecoveryCodes(resolved.account.id,body.currentPassword);return json(response,{ok:true,codes:made.result.codes});}

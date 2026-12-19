@@ -3,11 +3,16 @@
   "buildCommand": "node scripts/build-vercel.mjs",
   "outputDirectory": "public",
   "functions": {
-    "api/page.mjs": { "includeFiles": "client/**" }
+    "api/page.mjs": { "includeFiles": "client/**" },
+    "api/process-reminders.mjs": {
+      "maxDuration": 60,
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "dvlife-reminders", "retryAfterSeconds": 60 }]
+    }
   },
   "rewrites": [
     { "source": "/", "destination": "/api/page" },
-    { "source": "/index.html", "destination": "/api/page" }
+    { "source": "/index.html", "destination": "/api/page" },
+    { "source": "/book", "destination": "/booking.html" }
   ],
   "headers": [
     {
@@ -16,6 +21,14 @@
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "same-origin" },
         { "key": "Permissions-Policy", "value": "camera=(self), microphone=(), geolocation=()" }
+      ]
+    },
+    {
+      "source": "/(book|booking.html)",
+      "headers": [
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" }
       ]
     }
   ]

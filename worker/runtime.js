@@ -90,9 +90,10 @@ function sameOrigin(request) {
 
 async function stateRoute(request, env, user) {
   if (!env.DB) return json({ error: "Cloud database is unavailable" }, 503);
-  const current = await env.DB.prepare("SELECT payload, revision, updated_at FROM user_state WHERE user_id = ?")
+  const read = () => env.DB.prepare("SELECT payload, revision, updated_at FROM user_state WHERE user_id = ?")
     .bind(user.userId).first();
   if (request.method === "GET") {
+    const current = await read();
     return json({
       state: current ? JSON.parse(current.payload) : null,
       revision: Number(current?.revision || 0),
@@ -106,22 +107,29 @@ async function stateRoute(request, env, user) {
   let body;
   try { body = JSON.parse(raw); } catch { return json({ error: "Invalid JSON" }, 400); }
   if (!body?.state || !Array.isArray(body.state.tasks)) return json({ error: "Invalid task state" }, 400);
-  const baseRevision = Number(body.baseRevision || 0);
-  const currentRevision = Number(current?.revision || 0);
-  if (!body.force && baseRevision !== currentRevision) {
+  const baseRevision = Number(body.baseRevision ?? 0);
+  if (!Number.isSafeInteger(baseRevision) || baseRevision < 0) return json({error:"Invalid revision"},400);
+  const revision = baseRevision + 1;
+  const updatedAt = new Date().toISOString();
+  const payload = JSON.stringify(body.state);
+  // Let SQLite compare and write atomically so concurrent requests cannot both succeed.
+  const written = baseRevision === 0
+    ? await env.DB.prepare(`INSERT INTO user_state (user_id, email, display_name, payload, revision, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING`)
+      .bind(user.userId, user.email, user.name, payload, revision, updatedAt).run()
+    : await env.DB.prepare(`UPDATE user_state SET email=?, display_name=?, payload=?, revision=?, updated_at=?
+      WHERE user_id=? AND revision=?`)
+      .bind(user.email, user.name, payload, revision, updatedAt, user.userId, baseRevision).run();
+  if (!written.success) return json({error:"Cloud write failed"},503);
+  if (written.meta.changes !== 1) {
+    const current = await read();
     return json({
       error: "revision_conflict",
-      revision: currentRevision,
+      revision: Number(current?.revision || 0),
       state: current ? JSON.parse(current.payload) : null,
+      updatedAt: current?.updated_at || null,
     }, 409);
   }
-  const revision = currentRevision + 1;
-  const updatedAt = new Date().toISOString();
-  await env.DB.prepare(`INSERT INTO user_state (user_id, email, display_name, payload, revision, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET email=excluded.email, display_name=excluded.display_name,
-    payload=excluded.payload, revision=excluded.revision, updated_at=excluded.updated_at`)
-    .bind(user.userId, user.email, user.name, JSON.stringify(body.state), revision, updatedAt).run();
   return json({ ok: true, revision, updatedAt });
 }
 
@@ -143,6 +151,8 @@ export default {
     }
     if (url.pathname === "/styles.css") return asset(ASSETS.css, "text/css; charset=utf-8");
     if (url.pathname === "/app.js") return asset(ASSETS.app, "text/javascript; charset=utf-8");
+    if (url.pathname === "/workspace-sync.js") return asset(ASSETS.sync, "text/javascript; charset=utf-8");
+    if (url.pathname === "/reminder-times.js") return asset(ASSETS.reminderTimes, "text/javascript; charset=utf-8");
     if (url.pathname === "/scene.js") return asset(ASSETS.scene, "text/javascript; charset=utf-8");
     if (!user) return new Response(ASSETS.lock, { headers:{ "content-type":"text/html; charset=utf-8", "cache-control":"no-store" } });
     return asset(ASSETS.html, "text/html; charset=utf-8");
