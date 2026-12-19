@@ -207,7 +207,7 @@ const manifest=JSON.parse(await readFile(new URL('../client/manifest.webmanifest
 assert.equal(manifest.share_target.action,'/?share-target=1','Installed app can receive shared links');
 const serviceWorker=await readFile(new URL('../client/sw.js',import.meta.url),'utf8');
 assert.match(serviceWorker,/addEventListener\('push'/,'The service worker receives server-sent reminders');
-assert.match(serviceWorker,/life-command-static-v26/,'The worker updates the assets used by this build');
+assert.match(serviceWorker,/life-command-static-v27/,'The worker updates the assets used by this build');
 assert.match(serviceWorker,/searchParams.set\('notificationAction',action\)/,'Task notifications can return to a deliberate completion review');
 assert.match(serviceWorker,/Snooze 10 min/,'Task notifications expose a snooze action');
 assert.match(serviceWorker,/freshAsset/,'JavaScript and CSS check the network before using stale cache');
@@ -271,6 +271,33 @@ const reviewDay = read(`(() => {
 assert.deepEqual(reviewDay.review,[3,4,5,6,7],'Review includes every open task that needs a decision or next action');
 assert.match(reviewDay.dashboard,/data-review-week><span>Review <b>5<\/b>/,'Today reports the same Review total');
 assert.match(reviewDay.dashboard,/Also scheduled now[\s\S]*?<b>Overlapping appointment<\/b>/,'Overlapping appointments stay visible while the first one is in focus');
+
+// A suspended browser may pause its timers while the local clock advances.
+reset();
+run(`ui.view='today'; Object.assign(state.tasks[0], {date:'2026-12-19', plan:'fixed', start:'10:00', duration:30});`);
+const originalTimeout = context.setTimeout;
+const pendingTimers = new Map();
+const originalClearTimeout = context.clearTimeout;
+let timerId = 0;
+context.setTimeout = (fn, delay) => {
+  pendingTimers.set(++timerId, delay);
+  return timerId;
+};
+context.clearTimeout = id => pendingTimers.delete(id);
+for (const [beforeSleep, resumed, boundary] of [
+  ['08:00', '09:59', 'task start'],
+  ['10:05', '10:29', 'task end'],
+  ['13:00', '23:59', 'midnight'],
+]) {
+  run(`scheduleTodayRefresh(new Date('2026-12-19T${beforeSleep}:00'))`);
+  run(`refreshTodayClock(new Date('2026-12-19T${resumed}:00'))`);
+  assert.deepEqual([...pendingTimers.values()], [60000], 'Resume schedules one timer for the next ' + boundary);
+}
+run(`ui.view='all'; scheduleTodayRefresh(new Date());`);
+assert.equal(pendingTimers.size,0,'Leaving Today cancels the clock update');
+context.setTimeout = originalTimeout;
+context.clearTimeout = originalClearTimeout;
+
 assert.match(source,/data-progress-lock="\$\{task\.id\}"/,'Every task card has its own progress lock');
 assert.match(source,/class="completion-record"/,'Completed tasks show their completion record and recovery control');
 assert.match(stylesheet,/\.task-capture-form\{min-height:0;overflow-y:auto/,'The add and edit task form owns a reliable scroll area');

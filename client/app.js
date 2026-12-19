@@ -1168,6 +1168,7 @@ function insightsView() {
 let todayClockTimer = null;
 let todayRenderedAt = 0;
 let todayRefreshAt = 0;
+let todayZoneOffset = 0;
 
 function scheduleTodayRefresh(now) {
   clearTimeout(todayClockTimer);
@@ -1184,6 +1185,7 @@ function scheduleTodayRefresh(now) {
   const next = new Date(now);
   next.setHours(0, nextMinute, 0, 0);
   todayRenderedAt = now.getTime();
+  todayZoneOffset = now.getTimezoneOffset();
   todayRefreshAt = next.getTime();
   // Use the next real local minute if a clock change moved the target behind us.
   if (todayRefreshAt <= todayRenderedAt) todayRefreshAt = (Math.floor(todayRenderedAt / 60000) + 1) * 60000;
@@ -1201,11 +1203,14 @@ function updateTodayIndicators(now, attention) {
   if (mobileAttention) { mobileAttention.textContent = attention.total || ''; mobileAttention.hidden = !attention.total; }
 }
 
-function refreshTodayClock() {
+function refreshTodayClock(now = new Date()) {
   const dashboard = $('.today-dashboard');
   if (ui.view !== 'today' || document.hidden || !dashboard) return;
-  const now = new Date(), timestamp = now.getTime();
-  if (timestamp >= todayRenderedAt && timestamp < todayRefreshAt) return;
+  const timestamp = now.getTime();
+  const needsUpdate = timestamp < todayRenderedAt || timestamp >= todayRefreshAt || now.getTimezoneOffset() !== todayZoneOffset;
+  // Timers can pause during sleep. Recalculate the delay even when the same task is still active.
+  scheduleTodayRefresh(now);
+  if (!needsUpdate) return;
 
   // Replace only time-sensitive sections. Keep the live input and mobile keyboard in place.
   const template = document.createElement('template');
@@ -1224,7 +1229,6 @@ function refreshTodayClock() {
     }
   }
   updateTodayIndicators(now, attentionSummary(now));
-  scheduleTodayRefresh(now);
 }
 
 function render() {
@@ -1953,6 +1957,7 @@ window.addEventListener('online',()=>{if(sync.conflict)return;if(sync.dirty)void
 window.addEventListener('offline',()=>{if(!sync.conflict)setSyncStatus('Working offline','offline');});
 function resumeWorkspace(){refreshTodayClock();void pullCloudState();scanReminders();if(ui.view==='share')void refreshBookingLink();}
 window.addEventListener('focus',resumeWorkspace);document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeWorkspace();});
+window.addEventListener('pageshow', event => { if (event.persisted) resumeWorkspace(); });
 let canvasResizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(canvasResizeTimer);canvasResizeTimer=setTimeout(()=>{if(['paper','board'].includes(ui.view)&&canvasView[ui.view].zoom==='fit')applyCanvasView(ui.view,{preserveCenter:true});},120);});
 window.addEventListener('popstate',()=>{const route=location.hash.slice(1);if(APP_VIEWS.has(route))setView(route,{history:false});});
 const initialRoute=location.hash.slice(1);if(APP_VIEWS.has(initialRoute))ui.view=initialRoute;else if(!location.hash)history.replaceState({view:'today'},'',location.pathname+location.search+'#today');
